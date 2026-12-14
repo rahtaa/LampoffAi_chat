@@ -1,9 +1,36 @@
 import UIKit
 import Capacitor
+import UserNotifications
+
+/// Apple push token for the page: the page registers it on our own server, which then sends
+/// plain "Lampoff AI" tips (never message text) while the app is closed.
+enum PushBridge {
+    static var token: String?
+
+    static func inject() {
+        guard let t = token else { return }
+        CapacitorView.current?.webView?.evaluateJavaScript(
+            "window.lpPushToken='\(t)';window.dispatchEvent(new Event('lp-pushtoken'))",
+            completionHandler: nil
+        )
+    }
+}
 
 class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            DispatchQueue.main.async { application.registerForRemoteNotifications() }
+        }
         return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushBridge.token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        PushBridge.inject()
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // No push (simulator or no capability): the app still works, just without closed-app tips.
     }
 
     func application(

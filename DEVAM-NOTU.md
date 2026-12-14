@@ -88,3 +88,12 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 - Gizli girişe 3 hızlı basışla girilecek, çıkış üstte tek basışla olacak, fazladan basışlar çıkarmayacak.
 - Arayüz telefonda sabit, "native" hissinde olmalı.
 - Mac (/Applications), Windows exe ve Android APK istendi.
+
+## 2.10: iPhone kapalıyken bildirim (APNs) ve lamba
+
+- Zarfta açık ipucu `h`: `m` mesaj, `l` lamba, `c` arama. İçerik yine şifreli.
+- Worker: `POST /t/<konu>/push {pid, token}` iPhone kaydı; yayında ipucu varsa kayıtlı iPhone'lara
+  "Lampoff AI" bildirimi (mesaj: sıradan öneri metni, en çok 45 sn'de bir; lamba: 💡). Gönderen `?p=<pid>` ile atlanır.
+  Gizli anahtarlar: `APNS_KEY` (.p8 içeriği), `APNS_KEY_ID`, `APNS_TEAM_ID`; isteğe bağlı `APNS_TOPIC`, `APNS_SANDBOX=1`.
+- iOS: AppDelegate izin + registerForRemoteNotifications, token sayfaya `window.lpPushToken` olarak verilir; App.entitlements (aps-environment production).
+- Android: ListenService (sürekli WebSocket) + Glow (diğer uygulamaların üzerinde gösterme izni). Android kaynağı repoda değil: proje dosyalarında build-tools/android-kaynak-2.9.zip.

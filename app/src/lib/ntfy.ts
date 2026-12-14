@@ -1,6 +1,6 @@
 import type { EncryptedEnvelope } from './crypto';
 import { RELAY_URL } from './config';
-import { nativeWatch } from './native';
+import { nativeWatch, pushPid, pushToken, registerPush } from './native';
 
 export type TransportStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -47,7 +47,10 @@ function serverLabel(base: TransportBase): string {
 
 function publishUrl(base: TransportBase, topicId: string): string {
   const t = encodeURIComponent(topicId);
-  return base.kind === 'relay' ? `${base.url}/t/${t}` : `${base.url}/${t}`;
+  if (base.kind !== 'relay') return `${base.url}/${t}`;
+  // iPhones registered for closed-app tips: tell the server which device sent it, so the
+  // sender does not get its own tip.
+  return pushToken() ? `${base.url}/t/${t}?p=${pushPid()}` : `${base.url}/t/${t}`;
 }
 
 // --- Worker (Cloudflare Durable Object) helpers: times are in ms, keeps 7 days ---
@@ -356,6 +359,9 @@ function subscribeRelay(
     }, delayMs);
   };
   nativeWatch(base.url, topicId, Number(localStorage.getItem(lastSeenKey(topicId)) || Date.now()));
+  void registerPush(base.url, topicId);
+  const onPushToken = () => void registerPush(base.url, topicId);
+  window.addEventListener('lp-pushtoken', onPushToken);
   const connect = () => {
     if (dead()) return;
     let socket: WebSocket;
@@ -411,6 +417,7 @@ function subscribeRelay(
   document.addEventListener('visibilitychange', onVisible);
   connect();
   return () => {
+    window.removeEventListener('lp-pushtoken', onPushToken);
     stopped = true;
     clearPing();
     document.removeEventListener('visibilitychange', onVisible);

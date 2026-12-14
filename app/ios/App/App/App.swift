@@ -51,6 +51,9 @@ struct CapacitorApp: App {
                 }
             }
             .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    PushBridge.inject()
+                }
                 if phase == .background {
                     // The page switches back to the AI screen.
                     CapacitorView.current?.webView?.evaluateJavaScript(

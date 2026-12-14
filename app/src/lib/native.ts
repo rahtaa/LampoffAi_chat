@@ -66,3 +66,40 @@ export function nativeWatch(relayUrl: string, topic: string, seenMs: number): vo
     // ignore
   }
 }
+
+// --- iPhone: Apple push token from the app shell, registered per channel on our server ---
+
+/** Random id for this install; the server skips it when this device sends something. */
+export function pushPid(): string {
+  let id = localStorage.getItem('lampoff_push_pid');
+  if (!id) {
+    const b = new Uint8Array(12);
+    crypto.getRandomValues(b);
+    id = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('lampoff_push_pid', id);
+  }
+  return id;
+}
+
+export function pushToken(): string | null {
+  const t = (window as unknown as { lpPushToken?: string }).lpPushToken;
+  return typeof t === 'string' && /^[0-9a-f]{32,200}$/i.test(t) ? t : null;
+}
+
+/** Register this iPhone for closed-app tips on one channel (once per token and channel). */
+export async function registerPush(relayUrl: string, topic: string): Promise<void> {
+  const token = pushToken();
+  if (!token) return;
+  const flag = `lampoff_push_reg_${topic}`;
+  if (localStorage.getItem(flag) === token) return;
+  try {
+    const r = await fetch(`${relayUrl}/t/${encodeURIComponent(topic)}/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ pid: pushPid(), token }),
+    });
+    if (r.ok) localStorage.setItem(flag, token);
+  } catch {
+    // try again next time
+  }
+}
