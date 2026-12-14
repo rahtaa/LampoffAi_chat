@@ -7,7 +7,7 @@ main = "worker.js"
 compatibility_date = "2026-12-01"
 
 [vars]
-GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_MODEL = "gemini-flash-latest"
 SAKLAMA_GUN = "7"
 
 [[durable_objects.bindings]]
