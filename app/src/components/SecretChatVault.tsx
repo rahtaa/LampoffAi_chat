@@ -48,6 +48,8 @@ import {
   SessionCredentials,
   StoredEcdhKeyPair,
   decryptPayload,
+  decryptWithShareKey,
+  randomKeyB64,
   encryptPayload,
   generateRandomId,
   isWebCryptoAvailable,
@@ -89,7 +91,8 @@ import { PlatformGuideTab } from './PlatformGuideTab';
 import { CurtainReason, PrivacyCurtainOverlay } from './PrivacyCurtainOverlay';
 import { useSecretVoiceCall } from '../hooks/useSecretVoiceCall';
 import { playLampOnEffect, playTickTick, unlockLampAudio } from '../lib/lampSound';
-import { notifyCover } from '../lib/native';
+import { nativeLiveLoc, notifyCover } from '../lib/native';
+import { RELAY_URL } from '../lib/config';
 import { describeCallLog, encodeCallLog, parseCallLog } from '../lib/callLog';
 import { distanceM, encodeLocMessage, geoError, getPosition, LocShare, parseLocMessage } from '../lib/location';
 import { LocationCard } from './LocationCard';
@@ -492,7 +495,19 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
   const processWireMessage = useCallback(
     async (wire: ReceivedWireMessage, creds: SessionCredentials, isHistoricalSync: boolean) => {
-      const decrypted = await decryptPayload(creds.aesKey, wire.envelope);
+      let decrypted: DecryptedPayload | null = null;
+      const lk = (wire.envelope as { lk?: unknown } | null)?.lk;
+      if (typeof lk === 'string') {
+        // Background live-location update: sealed with that share's key, which only came
+        // inside the (chat-key encrypted) location message of the same sender.
+        const owner = messagesRef.current.find((m) => parseLocMessage(m.body)?.id === lk);
+        const share = owner ? parseLocMessage(owner.body) : null;
+        if (!owner || !share?.k) return;
+        decrypted = await decryptWithShareKey(share.k, wire.envelope);
+        if (!decrypted || decrypted.t !== 'loc' || decrypted.targetId !== lk || decrypted.s !== owner.senderId) return;
+      } else {
+        decrypted = await decryptPayload(creds.aesKey, wire.envelope);
+      }
       if (!decrypted) return;
 
       const isSelf = decrypted.s === prefs.deviceId;
@@ -1219,7 +1234,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     });
   };
 
-  const clearLiveWatch = () => {
+  const clearLiveWatch = (stopNative = true) => {
     const s = liveShareRef.current;
     if (!s) return;
     if (s.watchId !== null) navigator.geolocation?.clearWatch(s.watchId);
@@ -1227,6 +1242,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     if (s.poll !== null) window.clearInterval(s.poll);
     liveShareRef.current = null;
     setLiveShareId(null);
+    if (stopNative) nativeLiveLoc(null);
   };
 
   const stopLiveShare = async (id: string) => {
@@ -1257,9 +1273,12 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     void publishControl('loc', id, JSON.stringify(fix)).catch(() => undefined);
   };
 
-  const startLiveWatch = (id: string, until: number, last: Fix | null) => {
-    clearLiveWatch();
+  const startLiveWatch = (id: string, until: number, last: Fix | null, key?: string) => {
+    clearLiveWatch(false);
     if (!navigator.geolocation || until <= Date.now()) return;
+    if (key && RELAY_URL && credentials) {
+      nativeLiveLoc({ relay: RELAY_URL, topic: credentials.topicId, id, key, until, s: prefs.deviceId, n: prefs.alias });
+    }
     const s = { id, until, watchId: null as number | null, timer: null as number | null, poll: null as number | null, last };
     liveShareRef.current = s;
     setLiveShareId(id);
@@ -1296,8 +1315,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       if (live && liveShareRef.current) await stopLiveShare(liveShareRef.current.id);
       const id = generateRandomId();
       const until = live ? Date.now() + durationMs : 0;
-      await handleSendSecretMessage(encodeLocMessage({ id, live, until, ...fix }));
-      if (live) startLiveWatch(id, until, fix);
+      const k = live ? randomKeyB64() : undefined;
+      await handleSendSecretMessage(encodeLocMessage({ id, live, until, ...fix, ...(k ? { k } : {}) }));
+      if (live) startLiveWatch(id, until, fix, k);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Konum alınamadı.');
     } finally {
@@ -1315,14 +1335,15 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       if (!m.isOwn || m.deleted) continue;
       const loc = parseLocMessage(m.body);
       if (loc && loc.live && !loc.stopped && loc.until > now) {
-        startLiveWatch(loc.id, loc.until, { lat: loc.lat, lng: loc.lng, acc: loc.acc, t: loc.t });
+        startLiveWatch(loc.id, loc.until, { lat: loc.lat, lng: loc.lng, acc: loc.acc, t: loc.t }, loc.k);
         break;
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [credentials, messages.length]);
 
-  useEffect(() => () => clearLiveWatch(), []);
+  // Closing the page keeps the phone's own background sender going until the share ends.
+  useEffect(() => () => clearLiveWatch(false), []);
 
   const handleSendReaction = async (messageId: string, emoji: string) => {
     if (!credentials) return;

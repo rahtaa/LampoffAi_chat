@@ -7,6 +7,7 @@ interface LampoffNativeBridge {
   notify?: (kind: string) => void;
   callActive?: (on: boolean) => void;
   watch?: (relayUrl: string, topic: string, seenMs: number) => void;
+  liveLoc?: (json: string) => void;
 }
 
 function bridge(): LampoffNativeBridge | null {
@@ -109,4 +110,26 @@ export async function registerPush(relayUrl: string, topic: string): Promise<voi
 /** True while the phone screen is recorded or mirrored (iPhone; Android 15+ and external displays). */
 export function isScreenCaptured(): boolean {
   return Boolean((window as unknown as { lpCaptured?: boolean }).lpCaptured);
+}
+
+
+/**
+ * Live location in the background: the phone app itself keeps sending location updates
+ * (sealed with the share's own key, never the chat key) while the app is not in front.
+ * Pass null to stop.
+ */
+export function nativeLiveLoc(
+  share: { relay: string; topic: string; id: string; key: string; until: number; s: string; n: string } | null
+): void {
+  const json = JSON.stringify(share ? { op: 'start', ...share } : { op: 'stop' });
+  try {
+    bridge()?.liveLoc?.(json);
+  } catch {
+    // ignore
+  }
+  try {
+    (window as unknown as { webkit?: { messageHandlers?: { lpLoc?: { postMessage: (m: string) => void } } } }).webkit?.messageHandlers?.lpLoc?.postMessage(json);
+  } catch {
+    // ignore
+  }
 }

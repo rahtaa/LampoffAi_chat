@@ -1,6 +1,9 @@
 import SwiftUI
 import Capacitor
 import CallKit
+import CoreLocation
+import CryptoKit
+import WebKit
 
 /// Tells the page when a real phone call (or another calling app) is connected, so the
 /// private call mutes both ways without hanging up.
@@ -45,6 +48,125 @@ final class ScreenCaptureWatcher {
     }
 }
 
+/// Live location while the app is in the background: the page hands over only the share's
+/// own key (never the chat key); updates go straight to our own server, sealed with it.
+/// iOS shows the blue location pill while this runs. Stops when the share ends.
+final class LiveLocation: NSObject, CLLocationManagerDelegate, WKScriptMessageHandler {
+    static let shared = LiveLocation()
+    private let manager = CLLocationManager()
+    private var share: [String: Any]?
+    private var last: CLLocation?
+    private var lastSentAt: TimeInterval = 0
+    private var installed = false
+    private var timer: Timer?
+    private static let safe: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-_.~")
+        return set
+    }()
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 15
+        manager.pausesLocationUpdatesAutomatically = false
+        if let saved = UserDefaults.standard.dictionary(forKey: "lp_loc_share") { start(saved) }
+    }
+
+    /// Lets the page call window.webkit.messageHandlers.lpLoc.postMessage(json).
+    func install(retries: Int = 10) {
+        guard !installed else { return }
+        guard let web = CapacitorView.current?.webView else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.install(retries: retries - 1) }
+            }
+            return
+        }
+        installed = true
+        web.configuration.userContentController.add(self, name: "lpLoc")
+    }
+
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let text = message.body as? String, let data = text.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        if obj["op"] as? String == "start" { start(obj) } else { stop() }
+    }
+
+    private func start(_ obj: [String: Any]) {
+        let until = (obj["until"] as? NSNumber)?.doubleValue ?? 0
+        guard until / 1000 > Date().timeIntervalSince1970 else { stop(); return }
+        share = obj
+        UserDefaults.standard.set(obj, forKey: "lp_loc_share")
+        manager.requestWhenInUseAuthorization()
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+        manager.startUpdatingLocation()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: until / 1000 - Date().timeIntervalSince1970, repeats: false) { [weak self] _ in
+            self?.stop()
+        }
+    }
+
+    private func stop() {
+        share = nil
+        timer?.invalidate()
+        timer = nil
+        UserDefaults.standard.removeObject(forKey: "lp_loc_share")
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+    }
+
+    func locationManager(_ m: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.last, let share = share else { return }
+        let now = Date().timeIntervalSince1970
+        let until = ((share["until"] as? NSNumber)?.doubleValue ?? 0) / 1000
+        if now >= until { stop(); return }
+        let moved = last.map { loc.distance(from: $0) } ?? .greatestFiniteMagnitude
+        last = loc
+        // While the app is open the page sends the updates itself.
+        if UIApplication.shared.applicationState == .active { return }
+        let elapsed = now - lastSentAt
+        if !((moved >= 20 && elapsed >= 8) || elapsed >= 55) { return }
+        lastSentAt = now
+        send(loc, share: share)
+    }
+
+    private func send(_ loc: CLLocation, share: [String: Any]) {
+        guard let keyB64 = share["key"] as? String, let keyData = Data(base64Encoded: keyB64), keyData.count == 32,
+              let shareId = share["id"] as? String, let relay = share["relay"] as? String,
+              let topic = (share["topic"] as? String)?.addingPercentEncoding(withAllowedCharacters: LiveLocation.safe),
+              let url = URL(string: "\(relay)/t/\(topic)"), relay.hasPrefix("https://") || relay.hasPrefix("http://") else { return }
+        let ms = Int64(Date().timeIntervalSince1970 * 1000)
+        let fix: [String: Any] = ["lat": loc.coordinate.latitude, "lng": loc.coordinate.longitude, "acc": Int(loc.horizontalAccuracy.rounded()), "t": ms]
+        guard let fixData = try? JSONSerialization.data(withJSONObject: fix), let fixText = String(data: fixData, encoding: .utf8) else { return }
+        let id = UUID().uuidString.lowercased()
+        let payload: [String: Any] = [
+            "v": 1, "id": id, "t": "loc", "s": share["s"] as? String ?? "", "n": share["n"] as? String ?? "",
+            "b": fixText, "ts": ms, "targetId": shareId,
+        ]
+        guard let plain = try? JSONSerialization.data(withJSONObject: payload),
+              let sealed = try? AES.GCM.seal(plain, using: SymmetricKey(data: keyData)) else { return }
+        let env: [String: Any] = [
+            "v": 1, "id": id, "lk": shareId,
+            "iv": Data(sealed.nonce).base64EncodedString(),
+            "ct": (sealed.ciphertext + sealed.tag).base64EncodedString(),
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: env) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("text/plain;charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
+            if err != nil || (resp as? HTTPURLResponse)?.statusCode ?? 500 >= 300 { self?.lastSentAt = 0 }
+        }.resume()
+    }
+
+    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
+        if (error as? CLError)?.code == .denied { stop() }
+    }
+}
+
 @main
 struct CapacitorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -53,6 +175,7 @@ struct CapacitorApp: App {
     init() {
         PhoneCallWatcher.shared.start()
         ScreenCaptureWatcher.shared.start()
+        _ = LiveLocation.shared
     }
 
     var body: some Scene {
@@ -76,6 +199,7 @@ struct CapacitorApp: App {
                 if phase == .active {
                     PushBridge.inject()
                     ScreenCaptureWatcher.inject()
+                    LiveLocation.shared.install()
                 }
                 if phase == .background {
                     // The page switches back to the AI screen.

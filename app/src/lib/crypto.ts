@@ -44,6 +44,9 @@ export interface EncryptedEnvelope {
   ct: string;
   /** Plain hint for the phone apps' notifier while closed: m = message, l = lamp, c = call. */
   h?: 'm' | 'l' | 'c';
+  /** Live-location update sealed with that share's own key (sent by the phone itself
+   *  while the app is in the background); the value is the share id. */
+  lk?: string;
 }
 
 export type ChannelMode = 'direct' | 'aes-qr' | 'ecdh' | 'manual';
@@ -435,6 +438,24 @@ export async function encryptPayload(
     ct: toBase64(new Uint8Array(encryptedBuffer)),
     ...(hint ? { h: hint } : {}),
   };
+}
+
+/** Decrypts a live-location update sealed with the share's own key (base64, 32 bytes). */
+export async function decryptWithShareKey(keyB64: string, envelope: unknown): Promise<DecryptedPayload | null> {
+  try {
+    const raw = fromBase64(keyB64);
+    if (raw.length !== 32) return null;
+    const key = await crypto.subtle.importKey('raw', raw as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    return await decryptPayload(key, envelope);
+  } catch {
+    return null;
+  }
+}
+
+export function randomKeyB64(): string {
+  const k = new Uint8Array(32);
+  crypto.getRandomValues(k);
+  return toBase64(k);
 }
 
 export async function decryptPayload(

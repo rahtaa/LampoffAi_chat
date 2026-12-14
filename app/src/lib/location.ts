@@ -11,6 +11,8 @@ export interface LocShare {
   acc: number; // metres
   t: number; // unix ms of the fix
   stopped?: boolean;
+  /** Live shares: key the phone uses to send updates by itself in the background. */
+  k?: string;
 }
 
 export function encodeLocMessage(loc: LocShare): string {
@@ -33,6 +35,7 @@ export function parseLocMessage(body: string): LocShare | null {
         acc: num(m.acc) ? Math.round(m.acc!) : 0,
         t: num(m.t) ? m.t! : Date.now(),
         stopped: Boolean(m.stopped),
+        ...(typeof m.k === 'string' && m.k.length === 44 ? { k: m.k } : {}),
       };
     }
   } catch {
