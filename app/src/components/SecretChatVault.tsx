@@ -1309,7 +1309,16 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     setLocBusy(true);
     setErrorBanner(null);
     try {
-      const fix = toFix(await getPosition());
+      // The phone's location permission dialog briefly takes the screen: stay in the chat.
+      const w = window as unknown as { lpPickingUntil?: number };
+      w.lpPickingUntil = Date.now() + 60000;
+      let pos: GeolocationPosition;
+      try {
+        pos = await getPosition();
+      } finally {
+        w.lpPickingUntil = Date.now() + 1500;
+      }
+      const fix = toFix(pos);
       setMyLastFix(fix);
       const live = durationMs > 0;
       if (live && liveShareRef.current) await stopLiveShare(liveShareRef.current.id);
