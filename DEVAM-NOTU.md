@@ -33,6 +33,18 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 6. **Anahtarlar**: `npx wrangler secret put GEMINI_API_KEY` (AI sohbeti için, kullanıcı alacak). Mobil ağda arama için Cloudflare TURN anahtarı (`TURN_KEY_ID`, `TURN_KEY_API_TOKEN`). Uygulama kapalıyken bildirim için APNs anahtarı. Hiçbiri henüz yok.
 7. **Güvenlik notu**: "Otomatik Ortak Kanal" anahtarı koda gömülü, gerçekten gizli değil. QR/ECDH önerilmeli.
 
+## Sürüm 2.5 (14 Ara, dal `claude/lampoff-2.5`)
+- **Görüntülü görüşme**: `useSecretVoiceCall.ts` `startCall(true)`; alan taraf "Kabul Et" (görüntülü) ya da "Sesli aç". Kamera aç/kapa, kamera çevir. AI ekranına geçince kamera görüntüsü durdurulur (`holdCamera`).
+- **Şifreli dosya aktarımı**: `src/lib/files.ts`. Dosya telefonda rastgele AES-256-GCM anahtarla 512 KB parçalar halinde şifrelenir, Worker'a `PUT /f/<id>/<n>` ile yüklenir; id + anahtar sohbet mesajının içinde (`[[lpfile]]{json}`) gider. Worker'da dosya başına bir Durable Object (`f:<id>`), 7 gün sonra alarm ile silinir, en çok 30 MB. Android'de kaydetme `LampoffNative.saveFile` köprüsüyle İndirilenler'e, iPhone'da paylaşım menüsüyle.
+- **Aktarım**: Worker ana, yedekler ntfy.sh + ntfy.envs.net + ntfy.adminforge.de (Melis'in Windows'u ntfy.sh'e ulaşamıyordu). Her yere yazılır, her yerden okunur, zarf id ile tekrar elenir. Birleşik bağlantı durumu yalnız değişince bildirilir (eskiden her birkaç saniyede "çevrimiçi" sinyali gidiyordu).
+- **Güvenlik**: koda gömülü "direct" kanal kaldırıldı (varsayılan ECDH eşleşme), elle kanal parolası en az 12 karakter, PBKDF2 600k. Dolayısıyla madde 7 kapandı.
+- Gönderilemeyen mesajlar 20 sn'de bir yeniden denenir; karşı taraf alınca "İletildi"; Sil: "Bende temizle" / "Mesajlarımı herkesten sil".
+- AI anahtarı yoksa ya da hata dönerse kapak sohbeti çevrimdışı hazır yanıt verir (hata göstermez).
+- iPhone: `App.swift` arka planda ekranı örter ve sayfaya `lp-background` gönderir; izin metinleri görüntülü görüşme için güncellendi.
+- **Worker yeniden yayınlanmalı** (dosya uçları için): `cd app/sunucu && npx wrangler deploy`.
+- Öneri: Gemini anahtarına Google tarafında kota; Cloudflare WAF'ta hız sınırı kuralı (/api/chat, /turn, /t, /f herkese açık).
+- Android APK / Windows / Mac (Electron) derlemeleri Claude projesinde `lampoff-app-v2/surum-2.5/`. Android paketi `ai.lampoff.app` (v1 anahtarıyla imzalı).
+
 ## Mimari (kısa)
 - **Kapak**: `CoverAIChat.tsx` sıradan bir AI sohbeti gösterir. İstek `${VITE_RELAY_URL}/api/chat`'e gider; Worker Gemini'yi `GEMINI_API_KEY` ile çağırır (model `GEMINI_MODEL` değişkeni, şu an `gemini-4-hydrogen`).
 - **Gizli sohbet**: `SecretChatVault.tsx` (sekme: Sohbet / QR-Kanal `ChannelConnectTab.tsx` / Cihazlar `PlatformGuideTab.tsx`). Şifreleme `src/lib/crypto.ts`: AES-256-GCM. Kanal türleri:
