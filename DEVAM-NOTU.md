@@ -57,6 +57,12 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 - Öneri: Gemini anahtarına Google tarafında kota; Cloudflare WAF'ta hız sınırı kuralı (/api/chat, /turn, /t, /f herkese açık).
 - Android APK / Windows / Mac (Electron) derlemeleri Claude projesinde `lampoff-app-v2/surum-2.5/`. Android paketi `ai.lampoff.app` (v1 anahtarıyla imzalı).
 
+## iPhone "bağlanamıyorum" incelemesi (14 Ara, 2.6)
+- iOS WebView (capacitor://localhost) Worker'a sorunsuz ulaşıyor: simülatörde 2.6 ile "Bağlantı testi" gönderme ve alma çalışıyor (420 ms); curl ile CORS/OPTIONS/POST/GET de tamam. ATS/CSP/CORS sorunu yok.
+- Asıl sebep eşleşme: 2.5'ten beri koda gömülü "direct" kanal yok, her cihaz ECDH ile karşı tarafla bir kez eşleşmeli. Eşleşmemiş telefon sunucuya hiç bağlanmaz ve kilit noktası kırmızı yanıyordu, "bağlanamıyor" gibi görünüyordu. Ayrıca telefonda PR 1 (ntfy+direct) sürümü, karşıda 2.6 (yalnız Worker, ECDH) varsa iki taraf hiç buluşamaz: iki tarafta da 2.6 olmalı ve "Eşleş" sekmesinde kodlar karşılıklı taranmalı/yapıştırılmalı.
+- Düzeltme: eşleşme yokken nokta gri, etiket "Eşleşme bekleniyor". Worker WebSocket açılış/kapanış ve gönderim hataları `[lampoff]` önekiyle konsola yazılıyor (Xcode/Safari Web Inspector'da görünür).
+- Bilinen küçük sorun: Eşleş sekmesindeki yapıştırma kutusu klavyenin altında kalıyor (Keyboard resize none). Bakılmalı.
+
 ## Mimari (kısa)
 - **Kapak**: `CoverAIChat.tsx` sıradan bir AI sohbeti gösterir. İstek `${VITE_RELAY_URL}/api/chat`'e gider; Worker Gemini'yi `GEMINI_API_KEY` ile çağırır (model `GEMINI_MODEL` değişkeni, şu an `gemini-4-hydrogen`).
 - **Gizli sohbet**: `SecretChatVault.tsx` (sekme: Sohbet / QR-Kanal `ChannelConnectTab.tsx` / Cihazlar `PlatformGuideTab.tsx`). Şifreleme `src/lib/crypto.ts`: AES-256-GCM. Kanal türleri:
