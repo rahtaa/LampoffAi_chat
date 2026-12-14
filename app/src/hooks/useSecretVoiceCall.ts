@@ -24,6 +24,8 @@ interface UseSecretVoiceCallOptions {
   deviceId: string;
   alias: string;
   onError: (msg: string) => void;
+  /** Caller side only: how the call ended, to put a record into the chat. */
+  onCallEnded?: (info: { outcome: 'missed' | 'rejected' | 'done'; video: boolean; seconds: number }) => void;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -57,6 +59,7 @@ export function useSecretVoiceCall({
   deviceId,
   alias,
   onError,
+  onCallEnded,
 }: UseSecretVoiceCallOptions) {
   const [callState, setCallState] = useState<VoiceCallState>('idle');
   const [peerAlias, setPeerAlias] = useState<string>('Arkadaş');
@@ -143,7 +146,28 @@ export function useSecretVoiceCall({
     [alias, deviceId]
   );
 
+  const onCallEndedRef = useRef(onCallEnded);
+  onCallEndedRef.current = onCallEnded;
+  const connectedAtRef = useRef<number>(0);
+  const endReasonRef = useRef<'rejected' | null>(null);
+  const callWasVideoRef = useRef(false);
+
   const cleanupMediaAndPeer = useCallback(() => {
+    // Caller side: leave a record in the chat (missed / rejected / how long it lasted).
+    if (isCallerRef.current && activeCallIdRef.current && mountedRef.current) {
+      const video = callWasVideoRef.current || Boolean(localStreamRef.current?.getVideoTracks().length);
+      const seconds = connectedAtRef.current ? Math.round((Date.now() - connectedAtRef.current) / 1000) : 0;
+      const outcome = connectedAtRef.current ? 'done' : endReasonRef.current === 'rejected' ? 'rejected' : 'missed';
+      try {
+        onCallEndedRef.current?.({ outcome, video, seconds });
+      } catch {
+        // ignore
+      }
+    }
+    connectedAtRef.current = 0;
+    endReasonRef.current = null;
+    callWasVideoRef.current = false;
+    isCallerRef.current = false;
     if (iceFlushTimerRef.current !== null) {
       window.clearTimeout(iceFlushTimerRef.current);
       iceFlushTimerRef.current = null;
@@ -226,7 +250,10 @@ export function useSecretVoiceCall({
         const stream = event.streams[0] || new MediaStream([event.track]);
         if (mountedRef.current) {
           setRemoteStream(new MediaStream(stream.getTracks()));
-          if (event.track.kind === 'video') setIsVideo(true);
+          if (event.track.kind === 'video') {
+            setIsVideo(true);
+            callWasVideoRef.current = true;
+          }
         }
         if (remoteAudioRef.current && stream) {
           remoteAudioRef.current.srcObject = stream;
@@ -248,6 +275,7 @@ export function useSecretVoiceCall({
         if (conn === 'connected' || ice === 'connected' || ice === 'completed') {
           clearGrace();
           iceRestartedRef.current = false;
+          if (!connectedAtRef.current) connectedAtRef.current = Date.now();
           setCallState('connected');
         } else if (conn === 'closed') {
           cleanupMediaAndPeer();
@@ -333,6 +361,7 @@ export function useSecretVoiceCall({
       const hasVideo = stream.getVideoTracks().length > 0;
       setLocalStream(stream);
       setIsVideo(hasVideo);
+      callWasVideoRef.current = hasVideo;
 
       const pc = createPeerConnection(credentials, callId);
       pcRef.current = pc;
@@ -346,6 +375,7 @@ export function useSecretVoiceCall({
       onError(
         err instanceof Error ? err.message : 'Mikrofon izni alınamadı veya arama başlatılamadı.'
       );
+      isCallerRef.current = false; // never started: no record in the chat
       cleanupMediaAndPeer();
     }
   }, [cleanupMediaAndPeer, createPeerConnection, credentials, onError, sendEncryptedSignal]);
@@ -744,6 +774,7 @@ export function useSecretVoiceCall({
           return;
         }
         if (payload.t === 'call-reject' && callStateRef.current === 'calling') {
+          endReasonRef.current = 'rejected';
           onError(`${payload.n || 'Karşı taraf'} aramayı reddetti.`);
         }
         cleanupMediaAndPeer();

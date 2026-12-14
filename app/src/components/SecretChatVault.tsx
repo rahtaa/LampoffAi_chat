@@ -19,6 +19,7 @@ import {
   MicOff,
   Phone,
   PhoneOff,
+  PhoneMissed,
   QrCode,
   RefreshCw,
   Shield,
@@ -84,6 +85,7 @@ import { CurtainReason, PrivacyCurtainOverlay } from './PrivacyCurtainOverlay';
 import { useSecretVoiceCall } from '../hooks/useSecretVoiceCall';
 import { playLampOnEffect, playTickTick, unlockLampAudio } from '../lib/lampSound';
 import { notifyCover } from '../lib/native';
+import { describeCallLog, encodeCallLog, parseCallLog } from '../lib/callLog';
 
 export interface SecretChatVaultHandle {
   hangupCall: () => Promise<void>;
@@ -177,11 +179,15 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
   const cryptoSupported = useMemo(() => isWebCryptoAvailable(), []);
 
+  const sendCallLogRef = useRef<((body: string) => Promise<void>) | null>(null);
   const voiceCall = useSecretVoiceCall({
     credentials,
     deviceId: prefs.deviceId,
     alias: prefs.alias,
     onError: (msg) => setErrorBanner(msg),
+    onCallEnded: (info) => {
+      void sendCallLogRef.current?.(encodeCallLog({ r: info.outcome, v: info.video, d: info.seconds }));
+    },
   });
 
   useImperativeHandle(
@@ -1293,6 +1299,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           ? 'Yeniden bağlanıyor'
           : 'Çevrimdışı';
 
+  sendCallLogRef.current = (body: string) => handleSendSecretMessage(body);
+
   return (
     <>
     <div
@@ -1881,6 +1889,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                         </div>
 
                         {(() => {
+                          const callLog = parseCallLog(msg.body);
+                          if (callLog) {
+                            const d = describeCallLog(callLog, msg.isOwn);
+                            const Icon = d.bad ? PhoneMissed : callLog.v ? Video : Phone;
+                            return (
+                              <div className={`flex items-center gap-2 font-medium ${d.bad ? 'text-rose-300' : 'text-emerald-300'}`}>
+                                <Icon className="h-4 w-4 shrink-0" />
+                                <span>{d.text}</span>
+                              </div>
+                            );
+                          }
                           const fileMeta = parseFileMessage(msg.body);
                           return fileMeta ? (
                             <FileCard meta={fileMeta} onError={(m) => setErrorBanner(m)} />
