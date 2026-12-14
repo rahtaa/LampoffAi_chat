@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+!.env.production
+build-sim/
+.wrangler/
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+ios/App/App/config.xml

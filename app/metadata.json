@@ -1,0 +1,6 @@
+{
+  "name": "Lampoff AI",
+  "description": "Lampoff AI — Hızlı, sade ve çevrimdışı destekli yapay zeka sohbet asistanı.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
