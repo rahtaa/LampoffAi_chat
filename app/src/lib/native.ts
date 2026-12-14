@@ -104,3 +104,9 @@ export async function registerPush(relayUrl: string, topic: string): Promise<voi
     // try again next time
   }
 }
+
+
+/** True while the phone screen is recorded or mirrored (iPhone; Android 15+ and external displays). */
+export function isScreenCaptured(): boolean {
+  return Boolean((window as unknown as { lpCaptured?: boolean }).lpCaptured);
+}

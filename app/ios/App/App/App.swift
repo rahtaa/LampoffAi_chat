@@ -24,6 +24,27 @@ final class PhoneCallWatcher: NSObject, CXCallObserverDelegate {
     }
 }
 
+/// Like banking apps: while the screen is recorded or mirrored (Control Center recording,
+/// AirPlay, cable) the page closes the private room and keeps it closed until it stops.
+final class ScreenCaptureWatcher {
+    static let shared = ScreenCaptureWatcher()
+    private var token: NSObjectProtocol?
+
+    func start() {
+        token = NotificationCenter.default.addObserver(
+            forName: UIScreen.capturedDidChangeNotification, object: nil, queue: .main
+        ) { _ in ScreenCaptureWatcher.inject() }
+    }
+
+    static func inject() {
+        let captured = UIScreen.main.isCaptured
+        CapacitorView.current?.webView?.evaluateJavaScript(
+            "window.lpCaptured=\(captured);window.dispatchEvent(new CustomEvent('lp-capture',{detail:\(captured)}))",
+            completionHandler: nil
+        )
+    }
+}
+
 @main
 struct CapacitorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -31,6 +52,7 @@ struct CapacitorApp: App {
 
     init() {
         PhoneCallWatcher.shared.start()
+        ScreenCaptureWatcher.shared.start()
     }
 
     var body: some Scene {
@@ -53,6 +75,7 @@ struct CapacitorApp: App {
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
                     PushBridge.inject()
+                    ScreenCaptureWatcher.inject()
                 }
                 if phase == .background {
                     // The page switches back to the AI screen.

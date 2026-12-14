@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CoverAIChat } from './components/CoverAIChat';
 import { SecretChatVault, SecretChatVaultHandle } from './components/SecretChatVault';
 import { loadThemePreference, saveThemePreference } from './lib/storage';
+import { isScreenCaptured } from './lib/native';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
@@ -48,6 +49,18 @@ export default function App() {
       window.removeEventListener('lp-background', backToCover);
     };
   }, []);
+
+  // Like banking apps (screenshots stay allowed): the phone shells report screen
+  // recording / mirroring, and the private room closes and stays closed while it runs.
+  const [screenCaptured, setScreenCaptured] = useState(isScreenCaptured);
+  useEffect(() => {
+    const onCapture = (e: Event) => setScreenCaptured(Boolean((e as CustomEvent).detail));
+    window.addEventListener('lp-capture', onCapture);
+    return () => window.removeEventListener('lp-capture', onCapture);
+  }, []);
+  useEffect(() => {
+    if (secretOpen && screenCaptured) setSecretOpen(false);
+  }, [secretOpen, screenCaptured]);
 
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));

@@ -96,4 +96,11 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
   "Lampoff AI" bildirimi (mesaj: sıradan öneri metni, en çok 45 sn'de bir; lamba: 💡). Gönderen `?p=<pid>` ile atlanır.
   Gizli anahtarlar: `APNS_KEY` (.p8 içeriği), `APNS_KEY_ID`, `APNS_TEAM_ID`; isteğe bağlı `APNS_TOPIC`, `APNS_SANDBOX=1`.
 - iOS: AppDelegate izin + registerForRemoteNotifications, token sayfaya `window.lpPushToken` olarak verilir; App.entitlements (aps-environment production).
-- Android: ListenService (sürekli WebSocket) + Glow (diğer uygulamaların üzerinde gösterme izni). Android kaynağı repoda değil: proje dosyalarında build-tools/android-kaynak-2.12.zip.
+- Android: ListenService (sürekli WebSocket) + Glow (diğer uygulamaların üzerinde gösterme izni). Android kaynağı repoda değil: proje dosyalarında build-tools/android-kaynak-2.14.zip.
+
+## 2.14: canlı konum ve ekran kaydı koruması
+
+- Konum: ataş yanındaki konum düğmesi. "Şu anki konumu gönder" ya da canlı konum (15 dk / 1 saat / 8 saat). İlk nokta normal şifreli mesaj (`[[lploc]]{...}`, src/lib/location.ts), sonra şifreli `loc` kontrol mesajları (targetId = paylaşım id'si; 20 m hareket ve en az 8 sn arayla ya da dakikada bir). Sadece paylaşan güncelleyebilir. Uygulama yeniden açılınca süresi bitmemiş kendi canlı paylaşımın devam eder. Harita kartı OpenStreetMap karolarını çeker (src/components/LocationCard.tsx).
+- Android: ACCESS_FINE/COARSE_LOCATION, WebView geolocation izni, harici linkler (Yol tarifi) ACTION_VIEW ile açılır. iOS: NSLocationWhenInUseUsageDescription. Electron: 'geolocation' izni.
+- Ekran kaydı / yansıtma: ekran görüntüsü serbest (Melis isteği). iPhone `UIScreen.isCaptured`, Android 15+ `addScreenRecordingCallback` (DETECT_SCREEN_RECORDING) ve harici ekran (DisplayManager presentation) -> `lp-capture` olayı; App.tsx gizli bölümü kapatır ve kayıt sürerken açtırmaz. Android compileSdk 35. Bilgisayarda algılama yok.
+- Sürüm: Android versionCode 17, iOS 2.14 (340).

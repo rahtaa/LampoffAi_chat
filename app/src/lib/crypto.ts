@@ -14,7 +14,8 @@ export type PayloadType =
   | 'call-reject'
   | 'call-hold'
   | 'del'
-  | 'edit';
+  | 'edit'
+  | 'loc';
 
 export interface DecryptedPayload {
   v: 1;

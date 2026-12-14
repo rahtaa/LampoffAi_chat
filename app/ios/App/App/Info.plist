@@ -28,6 +28,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>QR kod taramak ve görüntülü görüşme için kamera kullanılır.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Konumunu sohbette paylaşmak için kullanılır (sadece sen paylaştığında).</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sesli ve görüntülü görüşme için mikrofon kullanılır.</string>
 	<key>UIApplicationSceneManifest</key>

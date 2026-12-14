@@ -40,6 +40,7 @@ import {
   Wifi,
   WifiOff,
   X,
+  MapPin,
 } from 'lucide-react';
 import {
   ChannelConfig,
@@ -90,6 +91,8 @@ import { useSecretVoiceCall } from '../hooks/useSecretVoiceCall';
 import { playLampOnEffect, playTickTick, unlockLampAudio } from '../lib/lampSound';
 import { notifyCover } from '../lib/native';
 import { describeCallLog, encodeCallLog, parseCallLog } from '../lib/callLog';
+import { distanceM, encodeLocMessage, geoError, getPosition, LocShare, parseLocMessage } from '../lib/location';
+import { LocationCard } from './LocationCard';
 
 export interface SecretChatVaultHandle {
   hangupCall: () => Promise<void>;
@@ -607,6 +610,40 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         return;
       }
 
+      // Live location update for an earlier location message (only from whoever shared it).
+      if (decrypted.t === 'loc' && decrypted.targetId) {
+        const targetId = decrypted.targetId;
+        let upd: Partial<LocShare> = {};
+        try {
+          upd = JSON.parse(decrypted.b) as Partial<LocShare>;
+        } catch {
+          return;
+        }
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.senderId !== decrypted.s || m.deleted) return m;
+            const cur = parseLocMessage(m.body);
+            if (!cur || cur.id !== targetId || cur.stopped) return m;
+            let nextLoc: LocShare | null = null;
+            if (upd.stopped) nextLoc = { ...cur, stopped: true };
+            else if (
+              typeof upd.lat === 'number' && typeof upd.lng === 'number' && typeof upd.t === 'number' &&
+              Math.abs(upd.lat) <= 90 && Math.abs(upd.lng) <= 180 && upd.t > cur.t
+            ) {
+              nextLoc = { ...cur, lat: upd.lat, lng: upd.lng, acc: Math.round(Number(upd.acc) || 0), t: upd.t };
+            }
+            if (!nextLoc) return m;
+            changed = true;
+            return { ...m, body: encodeLocMessage(nextLoc) };
+          });
+          if (!changed) return prev;
+          saveTopicMessages(creds.topicId, next);
+          return next;
+        });
+        return;
+      }
+
       // "Herkesten sil": the sender deleted their own messages up to ts.
       if (decrypted.t === 'wipe') {
         if (isSelf) return;
@@ -1074,7 +1111,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const [messageMenu, setMessageMenu] = useState<{ id: string; confirm: boolean } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  const publishControl = async (type: 'del' | 'edit', targetId: string, body = '') => {
+  const publishControl = async (type: 'del' | 'edit' | 'loc', targetId: string, body = '') => {
     if (!credentials) throw new Error('Bağlantı yok.');
     const payload: DecryptedPayload = {
       v: 1,
@@ -1145,6 +1182,147 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     setEditingId(null);
     setDraft('');
   };
+
+  // --- Location / live location ---------------------------------------------------
+  type Fix = { lat: number; lng: number; acc: number; t: number };
+  const [locMenuOpen, setLocMenuOpen] = useState(false);
+  const [locBusy, setLocBusy] = useState(false);
+  const [myLastFix, setMyLastFix] = useState<Fix | null>(null);
+  const [liveShareId, setLiveShareId] = useState<string | null>(null);
+  const liveShareRef = useRef<{
+    id: string;
+    until: number;
+    watchId: number | null;
+    timer: number | null;
+    poll: number | null;
+    last: Fix | null;
+  } | null>(null);
+  const resumedLocRef = useRef<string | null>(null);
+
+  const toFix = (pos: GeolocationPosition): Fix => ({
+    lat: pos.coords.latitude,
+    lng: pos.coords.longitude,
+    acc: Math.round(pos.coords.accuracy || 0),
+    t: Date.now(),
+  });
+
+  const updateOwnLoc = (id: string, patch: Partial<LocShare>) => {
+    if (!credentials) return;
+    setMessages((prev) => {
+      const next = prev.map((m) => {
+        if (!m.isOwn || m.deleted) return m;
+        const cur = parseLocMessage(m.body);
+        return cur && cur.id === id ? { ...m, body: encodeLocMessage({ ...cur, ...patch }) } : m;
+      });
+      saveTopicMessages(credentials.topicId, next);
+      return next;
+    });
+  };
+
+  const clearLiveWatch = () => {
+    const s = liveShareRef.current;
+    if (!s) return;
+    if (s.watchId !== null) navigator.geolocation?.clearWatch(s.watchId);
+    if (s.timer !== null) window.clearTimeout(s.timer);
+    if (s.poll !== null) window.clearInterval(s.poll);
+    liveShareRef.current = null;
+    setLiveShareId(null);
+  };
+
+  const stopLiveShare = async (id: string) => {
+    if (liveShareRef.current?.id === id) clearLiveWatch();
+    updateOwnLoc(id, { stopped: true });
+    try {
+      await publishControl('loc', id, JSON.stringify({ stopped: true }));
+    } catch {
+      // the share still ends by itself at its end time
+    }
+  };
+
+  const onLiveFix = (id: string, fix: Fix) => {
+    const s = liveShareRef.current;
+    if (!s || s.id !== id) return;
+    if (Date.now() >= s.until) {
+      void stopLiveShare(id);
+      return;
+    }
+    setMyLastFix(fix);
+    const last = s.last;
+    const moved = last ? distanceM(last, fix) : Infinity;
+    const elapsed = last ? fix.t - last.t : Infinity;
+    // Send when moved a bit (at most every 8 s) or at least once a minute.
+    if (!((moved >= 20 && elapsed >= 8000) || elapsed >= 55000)) return;
+    s.last = fix;
+    updateOwnLoc(id, fix);
+    void publishControl('loc', id, JSON.stringify(fix)).catch(() => undefined);
+  };
+
+  const startLiveWatch = (id: string, until: number, last: Fix | null) => {
+    clearLiveWatch();
+    if (!navigator.geolocation || until <= Date.now()) return;
+    const s = { id, until, watchId: null as number | null, timer: null as number | null, poll: null as number | null, last };
+    liveShareRef.current = s;
+    setLiveShareId(id);
+    s.watchId = navigator.geolocation.watchPosition(
+      (pos) => onLiveFix(id, toFix(pos)),
+      (err) => {
+        if (err.code === 1) {
+          setErrorBanner(geoError(err));
+          void stopLiveShare(id);
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 }
+    );
+    // Some phones stay quiet while standing still: ask once a minute too.
+    s.poll = window.setInterval(() => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => onLiveFix(id, toFix(pos)),
+        () => undefined,
+        { enableHighAccuracy: true, maximumAge: 20000, timeout: 30000 }
+      );
+    }, 60000);
+    s.timer = window.setTimeout(() => void stopLiveShare(id), until - Date.now());
+  };
+
+  const handleShareLocation = async (durationMs: number) => {
+    setLocMenuOpen(false);
+    if (!credentials || locBusy) return;
+    setLocBusy(true);
+    setErrorBanner(null);
+    try {
+      const fix = toFix(await getPosition());
+      setMyLastFix(fix);
+      const live = durationMs > 0;
+      if (live && liveShareRef.current) await stopLiveShare(liveShareRef.current.id);
+      const id = generateRandomId();
+      const until = live ? Date.now() + durationMs : 0;
+      await handleSendSecretMessage(encodeLocMessage({ id, live, until, ...fix }));
+      if (live) startLiveWatch(id, until, fix);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Konum alınamadı.');
+    } finally {
+      setLocBusy(false);
+    }
+  };
+
+  // After the app restarts, keep an unfinished live share of ours going.
+  useEffect(() => {
+    if (!credentials || resumedLocRef.current === credentials.topicId) return;
+    resumedLocRef.current = credentials.topicId;
+    const now = Date.now();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m.isOwn || m.deleted) continue;
+      const loc = parseLocMessage(m.body);
+      if (loc && loc.live && !loc.stopped && loc.until > now) {
+        startLiveWatch(loc.id, loc.until, { lat: loc.lat, lng: loc.lng, acc: loc.acc, t: loc.t });
+        break;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [credentials, messages.length]);
+
+  useEffect(() => () => clearLiveWatch(), []);
 
   const handleSendReaction = async (messageId: string, emoji: string) => {
     if (!credentials) return;
@@ -2065,6 +2243,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                               </div>
                             );
                           }
+                          const loc = parseLocMessage(msg.body);
+                          if (loc) {
+                            return (
+                              <LocationCard
+                                loc={loc}
+                                isOwn={msg.isOwn}
+                                myLastFix={myLastFix}
+                                onStop={msg.isOwn ? () => void stopLiveShare(loc.id) : undefined}
+                              />
+                            );
+                          }
                           const fileMeta = parseFileMessage(msg.body);
                           return fileMeta ? (
                             <FileCard meta={fileMeta} onError={(m) => setErrorBanner(m)} />
@@ -2087,7 +2276,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           </div>
                           {!msg.deleted && (
                           <div className="flex items-center gap-0.5">
-                            {msg.isOwn && !parseFileMessage(msg.body) && !parseCallLog(msg.body) && (
+                            {msg.isOwn && !parseFileMessage(msg.body) && !parseCallLog(msg.body) && !parseLocMessage(msg.body) && (
                               <button
                                 type="button"
                                 onClick={() => startEdit(msg)}
@@ -2258,6 +2447,62 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
                 {/* Right side: the bottom-left corner is where the cover's 3-tap gear sits. */}
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setLocMenuOpen((v) => !v)}
+                    disabled={!credentials || locBusy}
+                    aria-label="Konum paylaş"
+                    title="Konum paylaş"
+                    className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${
+                      liveShareId ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
+                    } ${locBusy ? 'animate-pulse' : ''}`}
+                  >
+                    <MapPin className="h-4 w-4" />
+                  </button>
+                  {locMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-40" onClick={() => setLocMenuOpen(false)} />
+                      <div
+                        role="menu"
+                        className="absolute bottom-11 right-0 z-50 w-56 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl"
+                      >
+                        <button type="button" role="menuitem" onClick={() => void handleShareLocation(0)} className="block w-full px-3 py-2.5 text-left hover:bg-[#262B36]">
+                          Şu anki konumu gönder
+                        </button>
+                        <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-400/80">Canlı konum</div>
+                        {[
+                          ['15 dakika', 15 * 60000],
+                          ['1 saat', 3600000],
+                          ['8 saat', 8 * 3600000],
+                        ].map(([label, ms]) => (
+                          <button
+                            key={label}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void handleShareLocation(ms as number)}
+                            className="block w-full px-3 py-2.5 text-left hover:bg-[#262B36]"
+                          >
+                            Canlı konum · {label}
+                          </button>
+                        ))}
+                        {liveShareId && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setLocMenuOpen(false);
+                              void stopLiveShare(liveShareId);
+                            }}
+                            className="block w-full border-t border-slate-700/70 px-3 py-2.5 text-left text-rose-300 hover:bg-[#262B36]"
+                          >
+                            Canlı konumu durdur
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={handlePickFile}
