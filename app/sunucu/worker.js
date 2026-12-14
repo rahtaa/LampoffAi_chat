@@ -234,6 +234,19 @@ async function apnsGonder(env, token, ipucu) {
   return r.status;
 }
 
+function sistemTalimati() {
+  const tarih = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
+  return [
+    'Sen Lampoff AI\'sın: zeki, bilgili ve yardımsever bir yapay zeka asistanı.',
+    `Bugün ${tarih}.`,
+    'Kullanıcının yazdığı dilde yanıt ver (genellikle Türkçe), doğal ve akıcı bir dille.',
+    'Soruyu gerçekten anla ve doğrudan, doğru, işe yarar bir cevap ver. Gerekirse adım adım düşün, ama sadece sonucu ve gerekli açıklamayı yaz.',
+    'Basit sorulara kısa (1-3 cümle), karmaşık sorulara düzenli ve yeterince ayrıntılı yanıt ver. Tarif, kod, plan, karşılaştırma gibi isteklerde madde işaretleri, numaralı adımlar ve kod blokları kullan.',
+    'Sohbetin önceki mesajlarını hatırla ve ona göre devam et. Emin olmadığın bir bilgide bunu açıkça söyle, uydurma.',
+    'Kendini tanıtman istenirse Lampoff AI olduğunu söyle; başka bir şirketin ya da modelin adını verme.',
+  ].join('\n');
+}
+
 async function aiSohbet(req, env) {
   let messages;
   try { ({ messages } = await req.json()); } catch { /* boş gövde */ }
@@ -243,33 +256,50 @@ async function aiSohbet(req, env) {
   if (!env.GEMINI_API_KEY) {
     return json({ error: 'Yapay zeka servisi şu anda yapılandırılmamış.' }, 503);
   }
-  const contents = messages.slice(-12).map((m) => ({
+  const contents = messages.slice(-20).map((m) => ({
     role: m.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: String(m.content ?? '').slice(0, 4000) }],
   }));
-  // Model adı yanlış ya da kaldırılmışsa (404) sıradaki modeli dene.
-  const modeller = [env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-3.8-flash'].filter(Boolean);
-  let r;
+  // Bir model hata verirse (yanlış ad 404, kota 429, aşırı yük 5xx, boş yanıt ya da zaman aşımı)
+  // sıradakini dene. Ücretsiz kotada en sık sorun 429 ve 503'tür.
+  const modeller = [...new Set([env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-3.8-flash', 'gemini-flash-lite-latest'].filter(Boolean))];
+  let sonHata = 'Yapay zeka hatası.';
+  let sonDurum = 502;
   for (const model of modeller) {
-    r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-        body: JSON.stringify({
-          contents,
-          systemInstruction: {
-            parts: [{ text: 'Sen Lampoff AI adlı yardımcı, net ve kibar bir yapay zeka asistanısın. Kullanıcının yazdığı dilde (genellikle Türkçe) kısa, doğru ve pratik yanıtlar ver. Gereksiz uzunluklardan kaçın.' }],
-          },
-        }),
-      }
-    );
-    if (r.status !== 404) break;
+    let r;
+    try {
+      r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({
+            contents,
+            systemInstruction: { parts: [{ text: sistemTalimati() }] },
+            generationConfig: { temperature: 0.7, maxOutputTokens: 2048 },
+          }),
+        }
+      );
+    } catch {
+      sonHata = 'Yapay zeka zaman aşımı.';
+      sonDurum = 504;
+      continue;
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      sonHata = data?.error?.message || `Yapay zeka hatası (${r.status}).`;
+      sonDurum = r.status;
+      console.log(`gemini ${model}: ${r.status} ${sonHata.slice(0, 160)}`);
+      if (r.status === 400 || r.status === 401 || r.status === 403) break; // anahtar sorunu: diğer modeller de olmaz
+      continue;
+    }
+    const reply = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+    if (reply) return json({ reply, model });
+    sonHata = 'Boş yanıt.';
+    console.log(`gemini ${model}: boş yanıt (${data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || '?'})`);
   }
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) return json({ error: data?.error?.message || 'Yapay zeka hatası.' }, r.status);
-  const reply = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-  return json({ reply: reply || 'Yanıt oluşturulamadı.' });
+  return json({ error: sonHata }, sonDurum);
 }
 
 async function turn(env) {

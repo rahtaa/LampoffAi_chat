@@ -1,3 +1,4 @@
+import { MiniMarkdown } from './MiniMarkdown';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
@@ -243,13 +244,20 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
         return;
       }
 
-      const res = await fetch(`${API_BASE}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-        }),
-      });
+      const ask = () =>
+        fetch(`${API_BASE}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+          }),
+        });
+      let res = await ask();
+      if (res.status === 429 || res.status >= 500) {
+        // busy for a moment: one more try before the offline answer
+        await new Promise((r) => setTimeout(r, 1200));
+        res = await ask();
+      }
 
       const contentType = res.headers.get('content-type') || '';
       if (res.status === 404 || !contentType.includes('application/json')) {
@@ -267,6 +275,7 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
       if (!res.ok || !data.reply) {
         // No AI key on the server yet, quota hit, etc.: answer offline so the screen
         // still looks like a normal assistant.
+        console.warn('[lampoff] AI server error', res.status, data.error);
         setMessages((prev) => [
           ...prev,
           { id: `${Date.now()}-a`, role: 'assistant', content: generateStaticCoverReply(content), createdAt: Date.now() },
@@ -472,7 +481,7 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
                         <Sparkles className="h-3.5 w-3.5" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                        <MiniMarkdown text={msg.content} />
                         <div className="mt-3 flex items-center justify-between border-t border-neutral-100 pt-2.5 text-xs text-neutral-400 dark:border-[#323232]">
                           <span className="font-mono tabular-nums">
                             {new Date(msg.createdAt).toLocaleTimeString('tr-TR', {
