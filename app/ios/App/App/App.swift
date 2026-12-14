@@ -1,10 +1,37 @@
 import SwiftUI
 import Capacitor
+import CallKit
+
+/// Tells the page when a real phone call (or another calling app) is connected, so the
+/// private call mutes both ways without hanging up.
+final class PhoneCallWatcher: NSObject, CXCallObserverDelegate {
+    static let shared = PhoneCallWatcher()
+    private let observer = CXCallObserver()
+    private var active = false
+
+    func start() {
+        observer.setDelegate(self, queue: .main)
+    }
+
+    func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        let now = callObserver.calls.contains { $0.hasConnected && !$0.hasEnded }
+        if now == active { return }
+        active = now
+        CapacitorView.current?.webView?.evaluateJavaScript(
+            "window.dispatchEvent(new CustomEvent('lp-phonecall',{detail:\(now)}))",
+            completionHandler: nil
+        )
+    }
+}
 
 @main
 struct CapacitorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        PhoneCallWatcher.shared.start()
+    }
 
     var body: some Scene {
         WindowGroup {

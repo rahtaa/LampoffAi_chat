@@ -82,7 +82,8 @@ import { ChannelConnectTab } from './ChannelConnectTab';
 import { PlatformGuideTab } from './PlatformGuideTab';
 import { CurtainReason, PrivacyCurtainOverlay } from './PrivacyCurtainOverlay';
 import { useSecretVoiceCall } from '../hooks/useSecretVoiceCall';
-import { playLampOnEffect, unlockLampAudio } from '../lib/lampSound';
+import { playLampOnEffect, playTickTick, unlockLampAudio } from '../lib/lampSound';
+import { notifyCover } from '../lib/native';
 
 export interface SecretChatVaultHandle {
   hangupCall: () => Promise<void>;
@@ -192,6 +193,15 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   }, [onCallActiveChange, voiceCall.callState]);
 
   // Never send camera picture while the AI screen is shown.
+  // Incoming private call: a soft "tik tik" every few seconds instead of a ringtone.
+  const ringing = voiceCall.callState === 'ringing';
+  useEffect(() => {
+    if (!ringing) return;
+    playTickTick();
+    const timer = window.setInterval(playTickTick, 3500);
+    return () => window.clearInterval(timer);
+  }, [ringing]);
+
   const holdCamera = voiceCall.holdCamera;
   useEffect(() => {
     holdCamera(!isVisible);
@@ -655,6 +665,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             void sendControlEvent(creds, 'ack', { b: JSON.stringify(ids.slice(0, 120)) });
           }, 1500);
         }
+      }
+
+      if (
+        !isSelf &&
+        !isHistoricalSync &&
+        !ackedIdsRef.current.has(`n:${resolvedId}`) &&
+        Date.now() - (decrypted.ts || wire.serverTimeMs) < 120000 &&
+        (!isVisibleRef.current || document.visibilityState !== 'visible')
+      ) {
+        ackedIdsRef.current.add(`n:${resolvedId}`);
+        notifyCover('msg');
       }
 
       // Deleted earlier on this device (or by the other person): never bring it back.

@@ -1,3 +1,4 @@
+import { notifyCover, setNativeCallActive } from '../lib/native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DecryptedPayload,
@@ -502,6 +503,14 @@ export function useSecretVoiceCall({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onError, renegotiate]);
 
+  // Android: a foreground service keeps the microphone and the connection alive while the
+  // app is in the background, and watches for real phone calls.
+  const callLive = callState === 'connecting' || callState === 'connected' || callState === 'calling';
+  useEffect(() => {
+    setNativeCallActive(callLive);
+  }, [callLive]);
+  useEffect(() => () => setNativeCallActive(false), []);
+
   // Phone call / Siri / another app takes the microphone: keep the connection, tell the
   // other side we are on hold, and get the microphone back when it is free again.
   useEffect(() => {
@@ -531,13 +540,30 @@ export function useSecretVoiceCall({
         stream.removeTrack(old);
         stream.addTrack(t);
         setLocalStream(new MediaStream(stream.getTracks()));
-        sendHold(false);
+        if (inPhoneCall) t.enabled = false;
+        else sendHold(false);
       } catch {
         // still busy (phone call going on); try again on the next resume
       }
     };
+    // The phone app tells us about a real phone call (Android/iPhone shells): the other
+    // side must not hear it, and we must not play their voice into it. Connection stays.
+    let inPhoneCall = false;
+    const onPhoneCall = (e: Event) => {
+      const on = Boolean((e as CustomEvent).detail);
+      if (on === inPhoneCall) return;
+      inPhoneCall = on;
+      const track = localStreamRef.current?.getAudioTracks()[0];
+      if (track) track.enabled = on ? false : !isMutedRef.current;
+      if (remoteAudioRef.current) remoteAudioRef.current.muted = on;
+      sendHold(on);
+      if (!on) void reacquire();
+    };
+    window.addEventListener('lp-phonecall', onPhoneCall);
     const onMute = () => sendHold(true);
-    const onUnmute = () => sendHold(false);
+    const onUnmute = () => {
+      if (!inPhoneCall) sendHold(false);
+    };
     const onEnded = () => sendHold(true);
     const onResume = () => {
       if (document.visibilityState === 'visible') void reacquire();
@@ -554,6 +580,8 @@ export function useSecretVoiceCall({
       audio.removeEventListener('ended', onEnded);
       document.removeEventListener('visibilitychange', onResume);
       window.removeEventListener('focus', onResume);
+      window.removeEventListener('lp-phonecall', onPhoneCall);
+      if (inPhoneCall && remoteAudioRef.current) remoteAudioRef.current.muted = false;
       window.clearInterval(poll);
     };
   }, [callState, credentials, localStream, sendEncryptedSignal]);
@@ -654,6 +682,7 @@ export function useSecretVoiceCall({
         });
         setPeerAlias(payload.n || 'Arkadaş');
         setCallState('ringing');
+        if (document.visibilityState !== 'visible') notifyCover('call');
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
           navigator.vibrate([40, 80, 40]);
         }

@@ -94,3 +94,33 @@ export function playLampOnEffect(): void {
     // Best-effort audio effect
   }
 }
+
+/**
+ * Soft "tik tik" for an incoming private call: two short muted clicks, like a message
+ * tick, never a ringtone.
+ */
+export function playTickTick(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') void ctx.resume();
+    const start = ctx.currentTime + 0.01;
+    [0, 0.16].forEach((offset) => {
+      const t = start + offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1250, t);
+      osc.frequency.exponentialRampToValueAtTime(900, t + 0.05);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.06, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.07);
+    });
+  } catch {
+    // Best-effort audio effect
+  }
+}

@@ -1,5 +1,6 @@
 import type { EncryptedEnvelope } from './crypto';
 import { RELAY_URL } from './config';
+import { nativeWatch } from './native';
 
 export type TransportStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -66,7 +67,10 @@ function relayLastSeen(topicId: string): number {
 
 function relayMarkSeen(topicId: string, time: number): void {
   const cur = Number(localStorage.getItem(lastSeenKey(topicId)) || 0);
-  if (time > cur) localStorage.setItem(lastSeenKey(topicId), String(time));
+  if (time > cur) {
+    localStorage.setItem(lastSeenKey(topicId), String(time));
+    if (RELAY_URL) nativeWatch(RELAY_URL, topicId, time);
+  }
 }
 
 function relayRowToWire(row: RelayRow): ReceivedWireMessage | null {
@@ -351,6 +355,7 @@ function subscribeRelay(
       connect();
     }, delayMs);
   };
+  nativeWatch(base.url, topicId, Number(localStorage.getItem(lastSeenKey(topicId)) || Date.now()));
   const connect = () => {
     if (dead()) return;
     let socket: WebSocket;
