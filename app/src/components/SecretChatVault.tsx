@@ -1429,16 +1429,6 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             >
               <SlidersHorizontal className="h-4 w-4" />
             </button>
-            <button
-              type="button"
-              onClick={handlePanicHide}
-              className="flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 sm:min-h-[40px] sm:px-3 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/20"
-              title="Çıkış"
-              aria-label="Çıkış"
-            >
-              <LogOut className="h-4 w-4 text-rose-400" />
-              <span className="hidden min-[430px]:inline">Çıkış</span>
-            </button>
           </div>
         </div>
       </header>
@@ -1897,12 +1887,38 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         )}
       </main>
 
+      {/* Exit sits where the cover's gear is (bottom-left), just above it, so the thumb
+          that opened the room can leave it with one tap. */}
+      {activeTab !== 'chat' && (
+      <button
+        type="button"
+        onClick={handlePanicHide}
+        className="fixed left-4 z-30 flex h-11 w-11 items-center justify-center rounded-2xl border border-rose-500/40 bg-[#1a1216]/95 text-rose-300 shadow-lg shadow-black/40 backdrop-blur-md transition-colors hover:bg-rose-500/20"
+        style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 76px)' }}
+        title="Çıkış"
+        aria-label="Çıkış"
+      >
+        <LogOut className="h-5 w-5" />
+      </button>
+      )}
+
       {/* Bottom Calm Composer with Self-Destruct & AI Switch */}
       {activeTab === 'chat' && (
         <footer className="pb-safe shrink-0 border-t border-slate-800/80 bg-[#111318]/95 px-4 pt-2.5 backdrop-blur-md sm:px-6">
           <div className="mx-auto w-full max-w-3xl">
             {/* Ephemeral Timer Selector */}
             <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+              {/* Exit: directly above the bottom-left button, where the cover's gear is. */}
+              <button
+                type="button"
+                onClick={handlePanicHide}
+                className="flex h-10 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 transition-colors hover:bg-rose-500/20"
+                title="Çıkış"
+                aria-label="Çıkış"
+              >
+                <LogOut className="h-5 w-5" />
+              </button>
               <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#171A21] p-1">
                 <button
                   type="button"
@@ -1940,10 +1956,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   <span>2 dk Yanar</span>
                 </button>
               </div>
-
-              <span className="hidden text-[11px] text-slate-500 sm:inline">
-                Çıkmak için üstteki kırmızı simgeye basın
-              </span>
+              </div>
             </div>
 
             {uploadState && (

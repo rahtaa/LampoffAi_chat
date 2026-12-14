@@ -61,6 +61,7 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 - iOS WebView (capacitor://localhost) Worker'a sorunsuz ulaşıyor: simülatörde 2.6 ile "Bağlantı testi" gönderme ve alma çalışıyor (420 ms); curl ile CORS/OPTIONS/POST/GET de tamam. ATS/CSP/CORS sorunu yok.
 - Asıl sebep eşleşme: 2.5'ten beri koda gömülü "direct" kanal yok, her cihaz ECDH ile karşı tarafla bir kez eşleşmeli. Eşleşmemiş telefon sunucuya hiç bağlanmaz ve kilit noktası kırmızı yanıyordu, "bağlanamıyor" gibi görünüyordu. Ayrıca telefonda PR 1 (ntfy+direct) sürümü, karşıda 2.6 (yalnız Worker, ECDH) varsa iki taraf hiç buluşamaz: iki tarafta da 2.6 olmalı ve "Eşleş" sekmesinde kodlar karşılıklı taranmalı/yapıştırılmalı.
 - Düzeltme: eşleşme yokken nokta gri, etiket "Eşleşme bekleniyor". Worker WebSocket açılış/kapanış ve gönderim hataları `[lampoff]` önekiyle konsola yazılıyor (Xcode/Safari Web Inspector'da görünür).
+- Çıkış düğmesi üst çubuktan sol alta taşındı (kullanıcı isteği): sohbet sekmesinde süre seçicinin solunda, alttaki göz düğmesinin hemen üstünde; diğer sekmelerde aynı yerde yüzen düğme. Kapaktaki dişlinin hemen üstüne denk gelir, tek basışla çıkar.
 - Bilinen küçük sorun: Eşleş sekmesindeki yapıştırma kutusu klavyenin altında kalıyor (Keyboard resize none). Bakılmalı.
 
 ## Mimari (kısa)

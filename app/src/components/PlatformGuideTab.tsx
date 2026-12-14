@@ -166,7 +166,7 @@ npm run build
               otomatik eşitler.
             </li>
             <li>
-              4. Çıkmak için üstteki kırmızı <strong>Çıkış</strong> simgesine basın.
+              4. Çıkmak için sol alttaki kırmızı <strong>Çıkış</strong> simgesine basın.
             </li>
           </ol>
         </section>
