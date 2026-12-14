@@ -143,8 +143,13 @@ async function ntfyFetch(topicId: string, since: string): Promise<ReceivedWireMe
   return results;
 }
 
+export type PathKey = 'sunucu' | 'yedek';
+export type PathStatus = Record<PathKey, TransportStatus>;
+
 export interface StreamHandlers {
   onStatusChange: (status: TransportStatus) => void;
+  /** Kendi sunucu ve yedek (ntfy) yolunun ayrı ayrı durumu */
+  onPathStatus?: (paths: PathStatus) => void;
   onMessage: (wire: ReceivedWireMessage) => void;
   onError?: (err: string) => void;
 }
@@ -159,6 +164,7 @@ export function subscribeEncryptedStream(
     const seen = new Set<string>();
     const status: Record<'r' | 'n', TransportStatus> = { r: 'connecting', n: 'connecting' };
     const emitStatus = () => {
+      handlers.onPathStatus?.({ sunucu: status.r, yedek: status.n });
       const v = Object.values(status);
       handlers.onStatusChange(
         v.includes('connected') ? 'connected' : v.includes('connecting') ? 'connecting' : v[0]
@@ -383,4 +389,28 @@ function relaySubscribe(topicId: string, handlers: StreamHandlers): () => void {
     ws = null;
     handlers.onStatusChange('disconnected');
   };
+}
+
+// --- Bağlantı testi (Ayarlar > Bağlantı) ---
+
+async function reachable(url: string, ms = 7000): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+    return r.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/** Telefonun internetinden iki yola da ulaşılabiliyor mu? sunucu: null = yapılandırılmamış */
+export async function testConnectivity(): Promise<{ sunucu: boolean | null; yedek: boolean }> {
+  const [sunucu, yedek] = await Promise.all([
+    RELAY_URL ? reachable(`${RELAY_URL}/saglik`) : Promise.resolve(null),
+    reachable(`${NTFY_BASE}/v1/health`),
+  ]);
+  return { sunucu, yedek };
 }

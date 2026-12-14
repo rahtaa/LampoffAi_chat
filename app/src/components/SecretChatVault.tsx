@@ -37,8 +37,10 @@ import {
   splitMessageForTransport,
 } from '../lib/crypto';
 import {
+  PathStatus,
   ReceivedWireMessage,
   TransportStatus,
+  testConnectivity,
   fetchRecentEncryptedMessages,
   publishEncryptedMessage,
   subscribeEncryptedStream,
@@ -77,6 +79,10 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
   const [draft, setDraft] = useState('');
   const [ttlSeconds, setTtlSeconds] = useState<number>(0);
   const [transportStatus, setTransportStatus] = useState<TransportStatus>('disconnected');
+  const [pathStatus, setPathStatus] = useState<PathStatus | null>(null);
+  const [connTest, setConnTest] = useState<
+    { running: boolean; sunucu?: boolean | null; yedek?: boolean } | null
+  >(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -432,6 +438,9 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       onStatusChange: (status) => {
         if (!unsubscribed) setTransportStatus(status);
       },
+      onPathStatus: (paths) => {
+        if (!unsubscribed) setPathStatus(paths);
+      },
       onMessage: (wire) => {
         if (!unsubscribed) {
           void processWireRef.current(wire, credentials, false);
@@ -668,6 +677,26 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       void handleSendSecretMessage();
     }
   };
+
+  const runConnectivityTest = async () => {
+    setConnTest({ running: true });
+    const r = await testConnectivity();
+    setConnTest({ running: false, ...r });
+  };
+
+  // İki cihaz aynı kanalda mı? Bu kod iki telefonda da aynı olmalı.
+  const channelCode = credentials
+    ? credentials.topicId.replace(/^lo-/, '').slice(0, 6).toUpperCase().replace(/(...)(...)/, '$1-$2')
+    : '—';
+
+  const pathLabel = (st?: TransportStatus | boolean | null) =>
+    st === true || st === 'connected'
+      ? { text: 'Bağlı', cls: 'text-emerald-300' }
+      : st === 'connecting'
+        ? { text: 'Bağlanıyor', cls: 'text-amber-300' }
+        : st === null || st === undefined
+          ? { text: '—', cls: 'text-slate-500' }
+          : { text: 'Ulaşılamıyor', cls: 'text-rose-300' };
 
   const statusLabel =
     transportStatus === 'connected'
@@ -1325,6 +1354,35 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                   }`}
                 />
               </button>
+            </div>
+
+            <div className="space-y-2 border-t border-cyan-500/15 pt-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-slate-200">Bağlantı</span>
+                <button
+                  type="button"
+                  onClick={() => void runConnectivityTest()}
+                  disabled={connTest?.running}
+                  className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-500/30 px-3 text-xs text-cyan-200 hover:bg-cyan-500/10 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${connTest?.running ? 'animate-spin' : ''}`} />
+                  <span>{connTest?.running ? 'Deneniyor' : 'Test et'}</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-xs">
+                <span className="text-slate-400">Kanal kodu (iki cihazda aynı olmalı)</span>
+                <span className="font-mono text-slate-100">{channelCode}</span>
+                <span className="text-slate-400">Ana sunucu</span>
+                {(() => {
+                  const l = pathLabel(connTest && !connTest.running ? connTest.sunucu : pathStatus?.sunucu);
+                  return <span className={l.cls}>{l.text}</span>;
+                })()}
+                <span className="text-slate-400">Yedek yol</span>
+                {(() => {
+                  const l = pathLabel(connTest && !connTest.running ? connTest.yedek : pathStatus?.yedek);
+                  return <span className={l.cls}>{l.text}</span>;
+                })()}
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-3 border-t border-cyan-500/15 pt-4">

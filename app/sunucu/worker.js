@@ -77,7 +77,7 @@ export class Oda extends DurableObject {
 
   async fetch(req) {
     const url = new URL(req.url);
-    if (req.headers.get('Upgrade') === 'websocket') {
+    if ((req.headers.get('Upgrade') || '').toLowerCase() === 'websocket') {
       const [istemci, sunucu] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(sunucu);
       for (const r of this.liste(url.searchParams.get('since'))) sunucu.send(JSON.stringify(r));
