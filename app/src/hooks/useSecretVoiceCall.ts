@@ -15,6 +15,7 @@ export interface IncomingCallOffer {
   callId: string;
   peerAlias: string;
   sdp: string;
+  video: boolean;
 }
 
 interface UseSecretVoiceCallOptions {
@@ -61,6 +62,12 @@ export function useSecretVoiceCall({
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [incomingOffer, setIncomingOffer] = useState<IncomingCallOffer | null>(null);
+  const [isVideo, setIsVideo] = useState<boolean>(false);
+  const [cameraOff, setCameraOff] = useState<boolean>(false);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const facingRef = useRef<'user' | 'environment'>('user');
+  const cameraHeldRef = useRef<boolean>(false);
 
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -156,8 +163,13 @@ export function useSecretVoiceCall({
     }
 
     activeCallIdRef.current = null;
+    cameraHeldRef.current = false;
     if (mountedRef.current) {
       setIsMuted(false);
+      setIsVideo(false);
+      setCameraOff(false);
+      setLocalStream(null);
+      setRemoteStream(null);
       setIncomingOffer(null);
       setCallState('idle');
     }
@@ -194,7 +206,8 @@ export function useSecretVoiceCall({
       };
 
       pc.ontrack = (event) => {
-        const [stream] = event.streams;
+        const stream = event.streams[0] || new MediaStream([event.track]);
+        if (mountedRef.current) setRemoteStream(new MediaStream(stream.getTracks()));
         if (remoteAudioRef.current && stream) {
           remoteAudioRef.current.srcObject = stream;
           void remoteAudioRef.current.play().catch(() => {});
@@ -224,22 +237,36 @@ export function useSecretVoiceCall({
     [cleanupMediaAndPeer, flushOutgoingIce, onError]
   );
 
-  const requestMicrophone = async (): Promise<MediaStream> => {
+  const videoConstraints = (): MediaTrackConstraints => ({
+    facingMode: facingRef.current,
+    width: { ideal: 640 },
+    height: { ideal: 480 },
+    frameRate: { ideal: 24, max: 30 },
+  });
+
+  /** Microphone, plus the camera for a video call. Falls back to voice only if the camera fails. */
+  const requestMedia = async (wantVideo: boolean): Promise<MediaStream> => {
     await loadIceServers();
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-      throw new Error('Bu tarayıcıda mikrofon erişimi kullanılamıyor.');
+      throw new Error('Bu cihazda mikrofon erişimi kullanılamıyor.');
     }
-    return navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: false,
-    });
+    const audio: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+    if (wantVideo) {
+      facingRef.current = 'user';
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio, video: videoConstraints() });
+      } catch {
+        onError('Kamera açılamadı, görüşme sesli devam ediyor.');
+      }
+    }
+    return navigator.mediaDevices.getUserMedia({ audio, video: false });
   };
 
-  const startCall = useCallback(async () => {
+  const startCall = useCallback(async (withVideo: boolean = false) => {
     if (!credentials || callStateRef.current !== 'idle') return;
 
     const callId = generateRandomId();
@@ -253,18 +280,21 @@ export function useSecretVoiceCall({
     }
 
     try {
-      const stream = await requestMicrophone();
+      const stream = await requestMedia(withVideo);
       if (activeCallIdRef.current !== callId) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
       localStreamRef.current = stream;
+      const hasVideo = stream.getVideoTracks().length > 0;
+      setLocalStream(stream);
+      setIsVideo(hasVideo);
 
       const pc = createPeerConnection(credentials, callId);
       pcRef.current = pc;
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
-      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: hasVideo });
       await pc.setLocalDescription(offer);
 
       await sendEncryptedSignal(credentials, 'call-offer', callId, offer.sdp || '');
@@ -276,9 +306,9 @@ export function useSecretVoiceCall({
     }
   }, [cleanupMediaAndPeer, createPeerConnection, credentials, onError, sendEncryptedSignal]);
 
-  const acceptCall = useCallback(async () => {
+  const acceptCall = useCallback(async (withVideo?: boolean) => {
     if (!credentials || !incomingOffer) return;
-    const { callId, sdp, peerAlias: caller } = incomingOffer;
+    const { callId, sdp, peerAlias: caller, video } = incomingOffer;
 
     activeCallIdRef.current = callId;
     setPeerAlias(caller);
@@ -291,12 +321,14 @@ export function useSecretVoiceCall({
     }
 
     try {
-      const stream = await requestMicrophone();
+      const stream = await requestMedia(withVideo ?? video);
       if (activeCallIdRef.current !== callId) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
       localStreamRef.current = stream;
+      setLocalStream(stream);
+      setIsVideo(video || stream.getVideoTracks().length > 0);
 
       const pc = createPeerConnection(credentials, callId);
       pcRef.current = pc;
@@ -372,6 +404,55 @@ export function useSecretVoiceCall({
     });
   }, []);
 
+  const toggleCamera = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream || stream.getVideoTracks().length === 0) return;
+    setCameraOff((prev) => {
+      const next = !prev;
+      stream.getVideoTracks().forEach((t) => {
+        t.enabled = !next;
+      });
+      return next;
+    });
+  }, []);
+
+  /** Pause the camera while the private screen is hidden (AI view), resume on return. */
+  const holdCamera = useCallback(
+    (hold: boolean) => {
+      const stream = localStreamRef.current;
+      if (!stream) return;
+      cameraHeldRef.current = hold;
+      stream.getVideoTracks().forEach((t) => {
+        t.enabled = !hold && !cameraOff;
+      });
+    },
+    [cameraOff]
+  );
+
+  const switchCamera = useCallback(async () => {
+    const stream = localStreamRef.current;
+    const pc = pcRef.current;
+    const oldTrack = stream?.getVideoTracks()[0];
+    if (!stream || !oldTrack) return;
+    const prevFacing = facingRef.current;
+    facingRef.current = prevFacing === 'user' ? 'environment' : 'user';
+    try {
+      const fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(), audio: false });
+      const newTrack = fresh.getVideoTracks()[0];
+      newTrack.enabled = !cameraOff && !cameraHeldRef.current;
+      const sender = pc?.getSenders().find((s) => s.track && s.track.kind === 'video');
+      if (sender) await sender.replaceTrack(newTrack);
+      stream.removeTrack(oldTrack);
+      oldTrack.stop();
+      stream.addTrack(newTrack);
+      setLocalStream(new MediaStream(stream.getTracks()));
+    } catch {
+      facingRef.current = prevFacing;
+      onError('Diğer kameraya geçilemedi.');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraOff, onError]);
+
   // Process incoming decrypted call signal from ntfy.sh
   const handleCallSignal = useCallback(
     async (payload: DecryptedPayload) => {
@@ -396,6 +477,7 @@ export function useSecretVoiceCall({
           callId,
           peerAlias: payload.n || 'Arkadaş',
           sdp: payload.b,
+          video: /\bm=video [1-9]/.test(payload.b),
         });
         setPeerAlias(payload.n || 'Arkadaş');
         setCallState('ringing');
@@ -471,6 +553,13 @@ export function useSecretVoiceCall({
     elapsedSeconds,
     incomingOffer,
     remoteAudioRef,
+    isVideo,
+    cameraOff,
+    localStream,
+    remoteStream,
+    toggleCamera,
+    switchCamera,
+    holdCamera,
     startCall,
     acceptCall,
     hangup,

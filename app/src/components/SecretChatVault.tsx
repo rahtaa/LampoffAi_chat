@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowUp,
   Clock,
@@ -6,7 +13,6 @@ import {
   LogOut,
   Flame,
   Lightbulb,
-  LightbulbOff,
   Lock,
   MessageSquare,
   Mic,
@@ -15,11 +21,17 @@ import {
   PhoneOff,
   QrCode,
   RefreshCw,
+  Shield,
   SlidersHorizontal,
   Smartphone,
   SmilePlus,
   Trash2,
-  Waves,
+  Paperclip,
+  Download,
+  FileText,
+  Video,
+  VideoOff,
+  SwitchCamera,
   Wifi,
   WifiOff,
   X,
@@ -44,31 +56,69 @@ import {
   subscribeEncryptedStream,
 } from '../lib/ntfy';
 import {
+  FileMeta,
+  MAX_FILE_BYTES,
+  downloadEncryptedFile,
+  encodeFileMessage,
+  fileTransferAvailable,
+  formatBytes,
+  parseFileMessage,
+  saveReceivedFile,
+  uploadEncryptedFile,
+} from '../lib/files';
+import {
   SecretMessageItem,
   VaultPreferences,
   clearTopicMessages,
   loadTopicMessages,
   loadVaultPreferences,
+  getClearedAt,
+  setClearedAt,
   saveTopicMessages,
   saveVaultPreferences,
   wipeAllVaultData,
 } from '../lib/storage';
 import { ChannelConnectTab } from './ChannelConnectTab';
 import { PlatformGuideTab } from './PlatformGuideTab';
+import { CurtainReason, PrivacyCurtainOverlay } from './PrivacyCurtainOverlay';
 import { useSecretVoiceCall } from '../hooks/useSecretVoiceCall';
+import { playLampOnEffect, unlockLampAudio } from '../lib/lampSound';
+
+export interface SecretChatVaultHandle {
+  hangupCall: () => Promise<void>;
+  toggleMuteCall: () => void;
+}
 
 interface SecretChatVaultProps {
+  isVisible: boolean;
   onHide: () => void;
+  onCallActiveChange: (active: boolean) => void;
 }
 
 type VaultTab = 'chat' | 'connect' | 'guide';
 
-const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const REACTION_OPTIONS = ['♥', '👍', '👀', '🔥'];
 
-export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
+function formatAutoPurgeLabel(minutes: number): string {
+  if (minutes <= 0) return 'Kapalı';
+  if (minutes < 60) return `${minutes} dk`;
+  if (minutes % 60 === 0) return `${minutes / 60} sa`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return `${h}s ${m}dk`;
+}
+
+export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretChatVaultProps>(
+  ({ isVisible, onHide, onCallActiveChange }, ref) => {
   const [prefs, setPrefs] = useState<VaultPreferences>(() => loadVaultPreferences());
-  const [activeTab, setActiveTab] = useState<VaultTab>('chat');
+  const [activeTab, setActiveTab] = useState<VaultTab>(() => {
+    const ch = loadVaultPreferences().channel;
+    const paired =
+      (ch.mode === 'ecdh' && !!ch.peerEcdhCode) ||
+      (ch.mode === 'aes-qr' && !!ch.rawAesKeyB64) ||
+      (ch.mode === 'manual' && !!ch.passphrase);
+    return paired ? 'chat' : 'connect';
+  });
   const [credentials, setCredentials] = useState<SessionCredentials | null>(null);
   const [aliasInput, setAliasInput] = useState<string>(() => loadVaultPreferences().alias);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
@@ -84,15 +134,37 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
   const [peerTyping, setPeerTyping] = useState<{ alias: string; until: number } | null>(null);
   const [peerOnline, setPeerOnline] = useState<{ alias: string; until: number } | null>(null);
-  const [pulseWave, setPulseWave] = useState<{ alias: string; id: string } | null>(null);
+  const [firstOnlineEffectMsgId, setFirstOnlineEffectMsgId] = useState<string | null>(null);
+  const [lampFlashKey, setLampFlashKey] = useState<number>(0);
+  const [lampFlashing, setLampFlashing] = useState<boolean>(false);
   const [lampNotice, setLampNotice] = useState<string | null>(null);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [curtainLocked, setCurtainLocked] = useState<boolean>(false);
+  const [curtainReason, setCurtainReason] = useState<CurtainReason>('manual');
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const lastTapTimeRef = useRef<number>(0);
   const lastTypingSentRef = useRef<number>(0);
+  const lastPresenceSentRef = useRef<number>(0);
+  const lastPresenceReplyRef = useRef<number>(0);
+  const lastActivityRef = useRef<number>(Date.now());
+  const wasPeerOnlineRef = useRef<boolean>(false);
+  const awaitingFirstMsgOnOnlineRef = useRef<boolean>(false);
+  const firstMsgEffectTimerRef = useRef<number | null>(null);
+  const lampFlashTimerRef = useRef<number | null>(null);
+  const lampNoticeTimerRef = useRef<number | null>(null);
+  const prevVisibleRef = useRef<boolean>(isVisible);
+  const isVisibleRef = useRef<boolean>(isVisible);
+  const transportStatusRef = useRef<TransportStatus>(transportStatus);
   const seenEventIdsRef = useRef<Set<string>>(new Set());
+  // Delivery receipts: ids we already acknowledged this session + ids waiting to be acked
+  const ackedIdsRef = useRef<Set<string>>(new Set());
+  const pendingAckIdsRef = useRef<Set<string>>(new Set());
+  const ackTimerRef = useRef<number | null>(null);
+  const messagesRef = useRef<SecretMessageItem[]>([]);
+  const outboxBusyRef = useRef(false);
+  messagesRef.current = messages;
   const chunkBufferRef = useRef<
     Map<string, { parts: Map<number, string>; total: number; base: DecryptedPayload }>
   >(new Map());
@@ -106,16 +178,100 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     onError: (msg) => setErrorBanner(msg),
   });
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      hangupCall: () => voiceCall.hangup(true),
+      toggleMuteCall: () => voiceCall.toggleMute(),
+    }),
+    [voiceCall]
+  );
+
+  useEffect(() => {
+    onCallActiveChange(voiceCall.callState !== 'idle');
+  }, [onCallActiveChange, voiceCall.callState]);
+
+  // Never send camera picture while the AI screen is shown.
+  const holdCamera = voiceCall.holdCamera;
+  useEffect(() => {
+    holdCamera(!isVisible);
+  }, [holdCamera, isVisible, voiceCall.localStream]);
+
+  useEffect(() => {
+    if (peerOnline) {
+      if (!wasPeerOnlineRef.current) {
+        wasPeerOnlineRef.current = true;
+        awaitingFirstMsgOnOnlineRef.current = true;
+      }
+    } else {
+      wasPeerOnlineRef.current = false;
+      awaitingFirstMsgOnOnlineRef.current = false;
+    }
+  }, [peerOnline]);
+
+  useEffect(() => {
+    return () => {
+      if (firstMsgEffectTimerRef.current) {
+        window.clearTimeout(firstMsgEffectTimerRef.current);
+      }
+      if (lampFlashTimerRef.current) {
+        window.clearTimeout(lampFlashTimerRef.current);
+      }
+      if (lampNoticeTimerRef.current) {
+        window.clearTimeout(lampNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    transportStatusRef.current = transportStatus;
+  }, [transportStatus]);
+
+  useEffect(() => {
+    isVisibleRef.current = isVisible;
+    if (isVisible) {
+      lastActivityRef.current = Date.now();
+    }
+  }, [isVisible]);
+
   const handlePanicHide = useCallback(() => {
-    void voiceCall.hangup(true);
+    setCurtainLocked(false);
+    setShowSettingsSheet(false);
     onHide();
-  }, [onHide, voiceCall]);
+  }, [onHide]);
+
+  const triggerPrivacyLock = useCallback(
+    (reason: CurtainReason) => {
+      if (prefs.privacyCurtain.lockAction === 'disguise' && reason !== 'manual') {
+        handlePanicHide();
+        return;
+      }
+      setCurtainReason(reason);
+      setCurtainLocked(true);
+      setShowSettingsSheet(false);
+    },
+    [handlePanicHide, prefs.privacyCurtain.lockAction]
+  );
+
+  const handleUnlockCurtain = useCallback(
+    (pinAttempt: string): boolean => {
+      const requiredPin = prefs.privacyCurtain.pinCode.trim();
+      if (requiredPin && pinAttempt.trim() !== requiredPin) {
+        return false;
+      }
+      lastActivityRef.current = Date.now();
+      setCurtainLocked(false);
+      return true;
+    },
+    [prefs.privacyCurtain.pinCode]
+  );
 
   useEffect(() => {
     saveVaultPreferences(prefs);
   }, [prefs]);
 
   useEffect(() => {
+    if (!isVisible) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -124,7 +280,72 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handlePanicHide]);
+  }, [handlePanicHide, isVisible]);
+
+  // Background, pagehide, and optional window-blur Privacy Curtain listeners
+  useEffect(() => {
+    if (!isVisible) return;
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'hidden' &&
+        prefs.privacyCurtain.enabled &&
+        prefs.privacyCurtain.lockOnBackground
+      ) {
+        triggerPrivacyLock('background');
+      }
+    };
+
+    const handlePageHide = () => {
+      if (prefs.privacyCurtain.enabled && prefs.privacyCurtain.lockOnBackground) {
+        triggerPrivacyLock('background');
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (
+        prefs.privacyCurtain.enabled &&
+        prefs.privacyCurtain.lockOnWindowBlur &&
+        voiceCall.callState === 'idle'
+      ) {
+        triggerPrivacyLock('window-blur');
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [
+    isVisible,
+    prefs.privacyCurtain.enabled,
+    prefs.privacyCurtain.lockOnBackground,
+    prefs.privacyCurtain.lockOnWindowBlur,
+    triggerPrivacyLock,
+    voiceCall.callState,
+  ]);
+
+  // Track user activity to reset inactivity lock timer & unlock Web Audio
+  useEffect(() => {
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const unlockGesture = () => {
+      lastActivityRef.current = Date.now();
+      unlockLampAudio();
+    };
+    const passiveEvents: Array<keyof WindowEventMap> = ['pointermove', 'scroll'];
+    const gestureEvents: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart'];
+    passiveEvents.forEach((evt) => window.addEventListener(evt, markActivity, { passive: true }));
+    gestureEvents.forEach((evt) => window.addEventListener(evt, unlockGesture, { passive: true }));
+    return () => {
+      passiveEvents.forEach((evt) => window.removeEventListener(evt, markActivity));
+      gestureEvents.forEach((evt) => window.removeEventListener(evt, unlockGesture));
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -135,20 +356,25 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
         chunkBufferRef.current.clear();
         setPeerOnline(null);
         setPeerTyping(null);
+        setFirstOnlineEffectMsgId(null);
+        wasPeerOnlineRef.current = false;
+        awaitingFirstMsgOnOnlineRef.current = false;
         setCredentials(creds);
-        setMessages(loadTopicMessages(creds.topicId, prefs.autoPurge12h));
+        setMessages(loadTopicMessages(creds.topicId, prefs.autoPurgeMinutes));
         setErrorBanner(null);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         setCredentials(null);
+        setPeerOnline(null);
+        setPeerTyping(null);
         setErrorBanner(err instanceof Error ? err.message : 'Şifreleme başlatılamadı.');
       });
 
     return () => {
       cancelled = true;
     };
-  }, [prefs.autoPurge12h, prefs.channel, prefs.ecdhKeyPair]);
+  }, [prefs.autoPurgeMinutes, prefs.channel, prefs.ecdhKeyPair]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -158,11 +384,31 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       setPeerTyping((prev) => (prev && now > prev.until ? null : prev));
       setPeerOnline((prev) => (prev && now > prev.until ? null : prev));
 
+      if (
+        isVisible &&
+        prefs.privacyCurtain.enabled &&
+        prefs.privacyCurtain.inactivitySeconds > 0 &&
+        !curtainLocked &&
+        voiceCall.callState === 'idle' &&
+        now - lastActivityRef.current >= prefs.privacyCurtain.inactivitySeconds * 1000
+      ) {
+        triggerPrivacyLock('inactivity');
+      }
+
       if (credentials) {
+        const purgeMs = prefs.autoPurgeMinutes > 0 ? prefs.autoPurgeMinutes * 60 * 1000 : 0;
         setMessages((prev) => {
-          const hasExpired = prev.some((m) => m.expiresAt && now >= m.expiresAt);
+          const hasExpired = prev.some(
+            (m) =>
+              (m.expiresAt && now >= m.expiresAt) ||
+              (purgeMs > 0 && now - m.timestamp > purgeMs)
+          );
           if (!hasExpired) return prev;
-          const next = prev.filter((m) => !m.expiresAt || now < m.expiresAt);
+          const next = prev.filter(
+            (m) =>
+              (!m.expiresAt || now < m.expiresAt) &&
+              (purgeMs === 0 || now - m.timestamp <= purgeMs)
+          );
           saveTopicMessages(credentials.topicId, next);
           return next;
         });
@@ -170,7 +416,16 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [credentials]);
+  }, [
+    credentials,
+    curtainLocked,
+    isVisible,
+    prefs.autoPurgeMinutes,
+    prefs.privacyCurtain.enabled,
+    prefs.privacyCurtain.inactivitySeconds,
+    triggerPrivacyLock,
+    voiceCall.callState,
+  ]);
 
   const sendControlEvent = useCallback(
     async (
@@ -208,15 +463,40 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
       if (decrypted.t === 'typing') {
         if (!isSelf && now - decrypted.ts < 8000) {
-          setPeerTyping({ alias: decrypted.n || 'Arkadaş', until: now + 4500 });
-          setPeerOnline({ alias: decrypted.n || 'Arkadaş', until: now + 45000 });
+          if (!wasPeerOnlineRef.current) {
+            wasPeerOnlineRef.current = true;
+            awaitingFirstMsgOnOnlineRef.current = true;
+          }
+          setPeerTyping({ alias: decrypted.n || 'Arkadaş', until: now + 5500 });
+          setPeerOnline({ alias: decrypted.n || 'Arkadaş', until: now + 120000 });
         }
         return;
       }
 
       if (decrypted.t === 'presence') {
-        if (!isSelf && now - decrypted.ts < 45000) {
-          setPeerOnline({ alias: decrypted.n || 'Arkadaş', until: now + 45000 });
+        if (!isSelf && now - decrypted.ts < 120000) {
+          if (decrypted.online === false) {
+            wasPeerOnlineRef.current = false;
+            awaitingFirstMsgOnOnlineRef.current = false;
+            setPeerOnline(null);
+            setPeerTyping(null);
+          } else {
+            if (!wasPeerOnlineRef.current) {
+              wasPeerOnlineRef.current = true;
+              awaitingFirstMsgOnOnlineRef.current = true;
+            }
+            setPeerOnline({ alias: decrypted.n || 'Arkadaş', until: now + 120000 });
+            if (
+              !isHistoricalSync &&
+              isVisibleRef.current &&
+              document.visibilityState === 'visible' &&
+              now - Math.max(lastPresenceReplyRef.current, lastPresenceSentRef.current) > 60000
+            ) {
+              lastPresenceReplyRef.current = now;
+              lastPresenceSentRef.current = now;
+              void sendControlEvent(creds, 'presence', { online: true });
+            }
+          }
         }
         return;
       }
@@ -224,17 +504,24 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       if (decrypted.t === 'lamp') {
         if (seenEventIdsRef.current.has(decrypted.id)) return;
         seenEventIdsRef.current.add(decrypted.id);
-        if (typeof decrypted.lampOn === 'boolean') {
-          setPrefs((prev) =>
-            prev.lampOn === decrypted.lampOn ? prev : { ...prev, lampOn: decrypted.lampOn! }
-          );
-          if (!isHistoricalSync && now - decrypted.ts < 30000) {
-            setLampNotice(
-              `${isSelf ? 'Siz' : decrypted.n || 'Arkadaş'} lambayı ${
-                decrypted.lampOn ? 'yaktı' : 'kapattı'
-              }`
-            );
-            window.setTimeout(() => setLampNotice(null), 3500);
+        if (!isSelf && !isHistoricalSync && now - decrypted.ts < 20000) {
+          playLampOnEffect();
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate([35, 55, 35]);
+          }
+          if (isVisibleRef.current) {
+            setLampFlashing(true);
+            setLampFlashKey((k) => k + 1);
+            if (lampFlashTimerRef.current) {
+              window.clearTimeout(lampFlashTimerRef.current);
+            }
+            lampFlashTimerRef.current = window.setTimeout(() => setLampFlashing(false), 740);
+
+            setLampNotice(`${decrypted.n || 'Arkadaş'} lamba çaktı`);
+            if (lampNoticeTimerRef.current) {
+              window.clearTimeout(lampNoticeTimerRef.current);
+            }
+            lampNoticeTimerRef.current = window.setTimeout(() => setLampNotice(null), 2600);
           }
         }
         return;
@@ -260,35 +547,48 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
         return;
       }
 
-      if (decrypted.t === 'pulse') {
-        if (seenEventIdsRef.current.has(decrypted.id)) return;
-        seenEventIdsRef.current.add(decrypted.id);
-
-        if (!isSelf && !isHistoricalSync && now - decrypted.ts < 25000) {
-          setPulseWave({ alias: decrypted.n || 'Arkadaş', id: decrypted.id });
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate([45, 70, 45]);
-          }
-          window.setTimeout(() => setPulseWave(null), 3200);
+      // "Herkesten sil": the sender deleted their own messages up to ts.
+      if (decrypted.t === 'wipe') {
+        if (isSelf) return;
+        if (decrypted.ts > getClearedAt(creds.topicId, decrypted.s)) {
+          setClearedAt(creds.topicId, decrypted.ts, decrypted.s);
+          setMessages((prev) => {
+            const next = prev.filter((m) => !(m.senderId === decrypted.s && m.timestamp <= decrypted.ts));
+            saveTopicMessages(creds.topicId, next);
+            return next;
+          });
         }
+        return;
+      }
 
-        const pulseItem: SecretMessageItem = {
-          id: decrypted.id,
-          senderId: decrypted.s,
-          senderAlias: decrypted.n || 'Arkadaş',
-          body: decrypted.b || 'Sessiz bir nabız gönderdi',
-          timestamp: decrypted.ts || wire.serverTimeMs,
-          isOwn: isSelf,
-          kind: 'pulse',
-          status: 'sent',
-        };
-
+      if (decrypted.t === 'ack') {
+        if (isSelf) return;
+        let ids: string[] = [];
+        try {
+          const parsed = JSON.parse(decrypted.b);
+          if (Array.isArray(parsed)) ids = parsed.filter((x): x is string => typeof x === 'string');
+        } catch {
+          // ignore malformed ack
+        }
+        if (ids.length === 0) return;
+        const idSet = new Set(ids);
         setMessages((prev) => {
-          if (prev.some((m) => m.id === pulseItem.id)) return prev;
-          const next = [...prev, pulseItem].sort((a, b) => a.timestamp - b.timestamp);
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.isOwn && idSet.has(m.id) && m.status !== 'delivered') {
+              changed = true;
+              return { ...m, status: 'delivered' as const };
+            }
+            return m;
+          });
+          if (!changed) return prev;
           saveTopicMessages(creds.topicId, next);
           return next;
         });
+        return;
+      }
+
+      if (decrypted.t === 'pulse') {
         return;
       }
 
@@ -342,6 +642,31 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
       if (decrypted.t !== 'msg') return;
 
+      if (!isSelf && !ackedIdsRef.current.has(resolvedId)) {
+        ackedIdsRef.current.add(resolvedId);
+        pendingAckIdsRef.current.add(resolvedId);
+        if (ackTimerRef.current === null) {
+          ackTimerRef.current = window.setTimeout(() => {
+            ackTimerRef.current = null;
+            const ids = Array.from(pendingAckIdsRef.current);
+            pendingAckIdsRef.current.clear();
+            if (ids.length === 0) return;
+            void sendControlEvent(creds, 'ack', { b: JSON.stringify(ids.slice(0, 120)) });
+          }, 1500);
+        }
+      }
+
+      // Deleted earlier on this device (or by the other person): never bring it back.
+      {
+        const sentAt = decrypted.ts || wire.serverTimeMs;
+        if (
+          sentAt <= getClearedAt(creds.topicId) ||
+          sentAt <= getClearedAt(creds.topicId, decrypted.s)
+        ) {
+          return;
+        }
+      }
+
       const ttlMs = decrypted.ttl && decrypted.ttl > 0 ? decrypted.ttl * 1000 : undefined;
 
       setMessages((prev) => {
@@ -370,9 +695,14 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
           expiresAt: ttlMs ? Date.now() + ttlMs : undefined,
         };
 
+        const purgeMs = prefs.autoPurgeMinutes > 0 ? prefs.autoPurgeMinutes * 60 * 1000 : 0;
+        if (purgeMs > 0 && now - item.timestamp > purgeMs) {
+          return prev;
+        }
+
         const filtered = prev.filter((m) => {
           if (m.expiresAt && now >= m.expiresAt) return false;
-          if (prefs.autoPurge12h && now - m.timestamp > TWELVE_HOURS_MS) return false;
+          if (purgeMs > 0 && now - m.timestamp > purgeMs) return false;
           return true;
         });
 
@@ -383,12 +713,28 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
       if (!isSelf) {
         setPeerTyping(null);
-        if (now - decrypted.ts < 45000) {
-          setPeerOnline({ alias: decrypted.n || 'Arkadaş', until: now + 45000 });
+        if (now - decrypted.ts < 120000) {
+          setPeerOnline({ alias: decrypted.n || 'Arkadaş', until: now + 120000 });
+        }
+        if (!isHistoricalSync && now - decrypted.ts < 60000) {
+          if (awaitingFirstMsgOnOnlineRef.current || !wasPeerOnlineRef.current) {
+            awaitingFirstMsgOnOnlineRef.current = false;
+            wasPeerOnlineRef.current = true;
+            setFirstOnlineEffectMsgId(resolvedId);
+            if (firstMsgEffectTimerRef.current) {
+              window.clearTimeout(firstMsgEffectTimerRef.current);
+            }
+            firstMsgEffectTimerRef.current = window.setTimeout(() => {
+              setFirstOnlineEffectMsgId((curr) => (curr === resolvedId ? null : curr));
+            }, 2800);
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate([15, 45, 25]);
+            }
+          }
         }
       }
     },
-    [prefs.autoPurge12h, prefs.deviceId, voiceCall]
+    [prefs.autoPurgeMinutes, prefs.deviceId, sendControlEvent, voiceCall]
   );
 
   const syncLast12Hours = useCallback(
@@ -410,7 +756,10 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     [processWireMessage]
   );
 
-  // Geri çağırmalar her çizimde değişebilir; bağlantıyı yeniden kurmamak için ref ile tut
+  // Keep the latest handlers in refs so the transport effect below only re-runs when
+  // the channel changes. Depending on the handlers directly made it tear down and
+  // re-subscribe on every render (voiceCall is a new object each render), which
+  // re-sent presence + re-polled history in a loop and flooded ntfy.sh (HTTP 429).
   const processWireRef = useRef(processWireMessage);
   const sendControlRef = useRef(sendControlEvent);
   const syncRef = useRef(syncLast12Hours);
@@ -426,11 +775,24 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
     let unsubscribed = false;
     void syncRef.current(credentials);
-    void sendControlRef.current(credentials, 'presence');
+    if (isVisibleRef.current && document.visibilityState === 'visible') {
+      lastPresenceSentRef.current = Date.now();
+      void sendControlRef.current(credentials, 'presence', { online: true });
+    }
 
     const stopStream = subscribeEncryptedStream(credentials.topicId, '12h', {
       onStatusChange: (status) => {
-        if (!unsubscribed) setTransportStatus(status);
+        if (unsubscribed) return;
+        setTransportStatus(status);
+        if (
+          status === 'connected' &&
+          isVisibleRef.current &&
+          document.visibilityState === 'visible' &&
+          Date.now() - lastPresenceSentRef.current > 3000
+        ) {
+          lastPresenceSentRef.current = Date.now();
+          void sendControlRef.current(credentials, 'presence', { online: true });
+        }
       },
       onMessage: (wire) => {
         if (!unsubscribed) {
@@ -443,13 +805,19 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     const handleResume = () => {
       if (document.visibilityState === 'visible') {
         void syncRef.current(credentials);
-        void sendControlRef.current(credentials, 'presence');
+        if (isVisibleRef.current) {
+          void sendControlRef.current(credentials, 'presence', { online: true });
+        }
+      } else if (isVisibleRef.current) {
+        void sendControlRef.current(credentials, 'presence', { online: false });
       }
     };
 
     const handleOnline = () => {
       void syncRef.current(credentials);
-      void sendControlRef.current(credentials, 'presence');
+      if (isVisibleRef.current) {
+        void sendControlRef.current(credentials, 'presence', { online: true });
+      }
     };
 
     document.addEventListener('visibilitychange', handleResume);
@@ -457,16 +825,16 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     window.addEventListener('online', handleOnline);
 
     const pollInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && transportStatusRef.current !== 'connected') {
         void syncRef.current(credentials);
       }
-    }, 18000);
+    }, 45000);
 
     const presenceInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void sendControlRef.current(credentials, 'presence');
+      if (isVisibleRef.current && document.visibilityState === 'visible') {
+        void sendControlRef.current(credentials, 'presence', { online: true });
       }
-    }, 28000);
+    }, 90000);
 
     return () => {
       unsubscribed = true;
@@ -476,12 +844,121 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       window.removeEventListener('online', handleOnline);
       window.clearInterval(pollInterval);
       window.clearInterval(presenceInterval);
+      if (isVisibleRef.current) {
+        void sendControlRef.current(credentials, 'presence', { online: false });
+      }
     };
   }, [credentials]);
 
+  // Outbox: keeps own messages moving even while the AI screen is shown (the vault stays
+  // mounted in the background). Failed / stuck messages are retried automatically, and
+  // messages the other person has not confirmed yet are re-published before ntfy.sh drops
+  // them (it keeps messages ~12 h), so they can read them whenever they open the app.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, activeTab, peerTyping]);
+    if (!credentials) return;
+    const creds = credentials;
+    const REPUBLISH_AFTER_MS = 10 * 60 * 60 * 1000;
+    const GIVE_UP_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+    const publishItem = async (item: SecretMessageItem) => {
+      const chunks = splitMessageForTransport(item.body, 1400);
+      for (let i = 0; i < chunks.length; i++) {
+        const partId = chunks.length > 1 ? `${item.id}-p${i + 1}` : item.id;
+        const payload: DecryptedPayload = {
+          v: 1,
+          id: partId,
+          t: 'msg',
+          s: prefs.deviceId,
+          n: item.senderAlias || prefs.alias,
+          b: chunks[i],
+          ts: item.timestamp,
+          ...(item.ttl ? { ttl: item.ttl } : {}),
+          ...(chunks.length > 1 ? { gid: item.id, part: i + 1, total: chunks.length } : {}),
+        };
+        const envelope = await encryptPayload(creds.aesKey, payload);
+        await publishEncryptedMessage(creds.topicId, envelope);
+      }
+    };
+
+    const runOutbox = async () => {
+      if (outboxBusyRef.current) return;
+      const now = Date.now();
+      const due = messagesRef.current
+        .filter((m) => {
+          if (!m.isOwn || m.kind === 'pulse' || m.status === 'delivered') return false;
+          if (m.expiresAt && now >= m.expiresAt) return false;
+          if (m.ttl) return m.status === 'failed';
+          if (now - m.timestamp > GIVE_UP_AFTER_MS) return false;
+          const last = m.lastPublishedAt ?? m.timestamp;
+          if (m.status === 'failed') return true;
+          if (m.status === 'sending') return now - last > 20000;
+          return now - last > REPUBLISH_AFTER_MS;
+        })
+        .slice(0, 5);
+      if (due.length === 0) return;
+
+      outboxBusyRef.current = true;
+      try {
+        for (const item of due) {
+          try {
+            await publishItem(item);
+            setMessages((prev) => {
+              const next = prev.map((m) =>
+                m.id === item.id && m.status !== 'delivered'
+                  ? { ...m, status: 'sent' as const, lastPublishedAt: Date.now() }
+                  : m
+              );
+              saveTopicMessages(creds.topicId, next);
+              return next;
+            });
+          } catch (err: unknown) {
+            const reason = err instanceof Error ? err.message : String(err);
+            setMessages((prev) => {
+              const next = prev.map((m) =>
+                m.id === item.id && m.status !== 'delivered' && m.status !== 'sent'
+                  ? { ...m, status: 'failed' as const, lastError: reason }
+                  : m
+              );
+              saveTopicMessages(creds.topicId, next);
+              return next;
+            });
+            break;
+          }
+        }
+      } finally {
+        outboxBusyRef.current = false;
+      }
+    };
+
+    const first = window.setTimeout(() => void runOutbox(), 3000);
+    const timer = window.setInterval(() => void runOutbox(), 20000);
+    const onOnline = () => void runOutbox();
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [credentials]);
+
+  useEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
+    if (!credentials || wasVisible === isVisible) return;
+    if (isVisible) {
+      lastPresenceSentRef.current = Date.now();
+      void sendControlEvent(credentials, 'presence', { online: true });
+    } else {
+      void sendControlEvent(credentials, 'presence', { online: false });
+    }
+  }, [credentials, isVisible, sendControlEvent]);
+
+  useEffect(() => {
+    if (isVisible) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [isVisible, messages.length, activeTab, peerTyping]);
 
   const isInteractiveTarget = (target: EventTarget | null): boolean => {
     if (!(target instanceof HTMLElement)) return false;
@@ -493,64 +970,29 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     setDraft(val);
     if (credentials && val.trim().length > 0) {
       const now = Date.now();
-      if (now - lastTypingSentRef.current > 2600) {
+      if (now - lastTypingSentRef.current > 5000) {
         lastTypingSentRef.current = now;
         void sendControlEvent(credentials, 'typing');
       }
     }
   };
 
-  const handleToggleLamp = async () => {
+  const handleSendLampFlash = async () => {
     if (!credentials) return;
-    const nextLamp = !prefs.lampOn;
-    setPrefs((prev) => ({ ...prev, lampOn: nextLamp }));
-    setLampNotice(`Siz lambayı ${nextLamp ? 'yaktınız' : 'kapattınız'}`);
-    window.setTimeout(() => setLampNotice(null), 3000);
-    await sendControlEvent(credentials, 'lamp', { lampOn: nextLamp });
-  };
-
-  const handleSendPulse = async () => {
-    if (!credentials || isSending) return;
-    const id = generateRandomId();
-    const now = Date.now();
-
-    const pulseItem: SecretMessageItem = {
-      id,
-      senderId: prefs.deviceId,
-      senderAlias: prefs.alias,
-      body: 'Sessiz bir nabız gönderdi',
-      timestamp: now,
-      isOwn: true,
-      kind: 'pulse',
-      status: 'sending',
-    };
-
-    setMessages((prev) => {
-      const next = [...prev, pulseItem];
-      saveTopicMessages(credentials.topicId, next);
-      return next;
-    });
-
-    try {
-      const payload: DecryptedPayload = {
-        v: 1,
-        id,
-        t: 'pulse',
-        s: prefs.deviceId,
-        n: prefs.alias,
-        b: 'Sessiz bir nabız gönderdi',
-        ts: now,
-      };
-      const envelope = await encryptPayload(credentials.aesKey, payload);
-      await publishEncryptedMessage(credentials.topicId, envelope);
-      setMessages((prev) => {
-        const next = prev.map((m) => (m.id === id ? { ...m, status: 'sent' as const } : m));
-        saveTopicMessages(credentials.topicId, next);
-        return next;
-      });
-    } catch (err: unknown) {
-      setErrorBanner(err instanceof Error ? err.message : 'Nabız gönderilemedi.');
+    playLampOnEffect();
+    setLampFlashing(true);
+    setLampFlashKey((k) => k + 1);
+    if (lampFlashTimerRef.current) {
+      window.clearTimeout(lampFlashTimerRef.current);
     }
+    lampFlashTimerRef.current = window.setTimeout(() => setLampFlashing(false), 740);
+
+    setLampNotice('Işık sinyali gönderildi');
+    if (lampNoticeTimerRef.current) {
+      window.clearTimeout(lampNoticeTimerRef.current);
+    }
+    lampNoticeTimerRef.current = window.setTimeout(() => setLampNotice(null), 2200);
+    await sendControlEvent(credentials, 'lamp', { lampOn: true });
   };
 
   const handleSendReaction = async (messageId: string, emoji: string) => {
@@ -578,9 +1020,57 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     });
   };
 
-  const handleSendSecretMessage = async () => {
-    const body = draft.trim();
-    if (!body || !credentials || isSending) return;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [uploadState, setUploadState] = useState<{ name: string; progress: number } | null>(null);
+
+  const handlePickFile = () => {
+    if (!credentials || uploadState) return;
+    if (!fileTransferAvailable()) {
+      setErrorBanner('Dosya gönderimi için LampOff sunucusu gerekli.');
+      return;
+    }
+    const w = window as unknown as { lpPickingUntil?: number };
+    w.lpPickingUntil = Date.now() + 5 * 60 * 1000;
+    const done = () => {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', done);
+      window.setTimeout(() => {
+        w.lpPickingUntil = 0;
+      }, 1500);
+    };
+    document.addEventListener('visibilitychange', done);
+    fileInputRef.current?.addEventListener('cancel', () => { w.lpPickingUntil = 0; }, { once: true });
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    window.setTimeout(() => {
+      (window as unknown as { lpPickingUntil?: number }).lpPickingUntil = 0;
+    }, 1500);
+    if (!file || !credentials) return;
+    if (file.size > MAX_FILE_BYTES) {
+      setErrorBanner(`Dosya çok büyük (en çok ${formatBytes(MAX_FILE_BYTES)}).`);
+      return;
+    }
+    setErrorBanner(null);
+    setUploadState({ name: file.name, progress: 0 });
+    try {
+      const meta = await uploadEncryptedFile(file, (f) =>
+        setUploadState({ name: file.name, progress: f })
+      );
+      await handleSendSecretMessage(encodeFileMessage(meta));
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Dosya gönderilemedi.');
+    } finally {
+      setUploadState(null);
+    }
+  };
+
+  const handleSendSecretMessage = async (bodyOverride?: string) => {
+    const body = bodyOverride ?? draft.trim();
+    if (!body || !credentials || (isSending && !bodyOverride)) return;
 
     setIsSending(true);
     setErrorBanner(null);
@@ -608,7 +1098,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       saveTopicMessages(credentials.topicId, next);
       return next;
     });
-    setDraft('');
+    if (bodyOverride === undefined) setDraft('');
 
     try {
       for (let i = 0; i < chunks.length; i++) {
@@ -629,15 +1119,76 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       }
 
       setMessages((prev) => {
-        const next = prev.map((m) => (m.id === groupId ? { ...m, status: 'sent' as const } : m));
+        const next = prev.map((m) =>
+          m.id === groupId && m.status !== 'delivered'
+            ? { ...m, status: 'sent' as const, lastPublishedAt: Date.now() }
+            : m
+        );
         saveTopicMessages(credentials.topicId, next);
         return next;
       });
     } catch (err: unknown) {
-      setErrorBanner(err instanceof Error ? err.message : 'Mesaj gönderilemedi.');
-      setMessages((prev) =>
-        prev.map((m) => (m.id === groupId ? { ...m, status: 'failed' as const } : m))
-      );
+      const reason = err instanceof Error ? err.message : 'Mesaj gönderilemedi.';
+      setErrorBanner(reason);
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.id === groupId ? { ...m, status: 'failed' as const, lastError: reason } : m
+        );
+        saveTopicMessages(credentials.topicId, next);
+        return next;
+      });
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleRetryFailedMessage = async (failedMsg: SecretMessageItem) => {
+    if (!credentials || isSending) return;
+    setIsSending(true);
+    setErrorBanner(null);
+
+    setMessages((prev) =>
+      prev.map((m) => (m.id === failedMsg.id ? { ...m, status: 'sending' as const } : m))
+    );
+
+    const chunks = splitMessageForTransport(failedMsg.body, 1400);
+    const now = Date.now();
+    try {
+      for (let i = 0; i < chunks.length; i++) {
+        const partId = chunks.length > 1 ? `${failedMsg.id}-p${i + 1}` : failedMsg.id;
+        const payload: DecryptedPayload = {
+          v: 1,
+          id: partId,
+          t: 'msg',
+          s: prefs.deviceId,
+          n: prefs.alias,
+          b: chunks[i],
+          ts: now,
+          ...(failedMsg.ttl ? { ttl: failedMsg.ttl } : {}),
+          ...(chunks.length > 1 ? { gid: failedMsg.id, part: i + 1, total: chunks.length } : {}),
+        };
+        const envelope = await encryptPayload(credentials.aesKey, payload);
+        await publishEncryptedMessage(credentials.topicId, envelope);
+      }
+
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.id === failedMsg.id
+            ? { ...m, timestamp: now, status: 'sent' as const, lastPublishedAt: Date.now() }
+            : m
+        );
+        saveTopicMessages(credentials.topicId, next);
+        return next;
+      });
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Mesaj tekrar gönderilemedi.');
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.id === failedMsg.id ? { ...m, status: 'failed' as const } : m
+        );
+        saveTopicMessages(credentials.topicId, next);
+        return next;
+      });
     } finally {
       setIsSending(false);
     }
@@ -650,8 +1201,33 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
     setShowSettingsSheet(false);
   };
 
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // mode 'mine-here': clear my screen only (the other person keeps their copy).
+  // mode 'mine-everywhere': delete MY messages on both devices; theirs stay.
+  const handleDeleteMessages = (mode: 'mine-here' | 'mine-everywhere') => {
+    setConfirmDelete(false);
+    if (!credentials) return;
+    const topicId = credentials.topicId;
+    const cut = Date.now();
+    if (mode === 'mine-here') {
+      setClearedAt(topicId, cut);
+      clearTopicMessages(topicId);
+      setMessages([]);
+      return;
+    }
+    setClearedAt(topicId, cut, prefs.deviceId);
+    setMessages((prev) => {
+      const next = prev.filter((m) => !(m.isOwn && m.timestamp <= cut));
+      saveTopicMessages(topicId, next);
+      return next;
+    });
+    void sendControlEvent(credentials, 'wipe', { ts: cut });
+  };
+
   const handleClearHistory = () => {
     if (credentials) {
+      setClearedAt(credentials.topicId, Date.now());
       clearTopicMessages(credentials.topicId);
     }
     wipeAllVaultData();
@@ -671,7 +1247,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
   const statusLabel =
     transportStatus === 'connected'
-      ? 'Canlı E2E'
+      ? 'Bağlı'
       : transportStatus === 'connecting'
         ? 'Bağlanıyor'
         : transportStatus === 'error'
@@ -679,22 +1255,29 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
           : 'Çevrimdışı';
 
   return (
+    <>
     <div
-      className={`cyber-grid flex h-full flex-col overflow-hidden text-slate-100 transition-colors duration-300 select-none sm:select-auto ${
-        prefs.lampOn
-          ? 'bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.16),_#050811_58%)] bg-[#050811]'
-          : 'bg-[radial-gradient(ellipse_at_top,_rgba(34,211,238,0.08),_#050811_55%)] bg-[#050811]'
+      className={`relative flex h-full flex-col overflow-hidden bg-[#111318] text-slate-200 transition-all duration-200 select-none sm:select-auto ${
+        curtainLocked ? 'pointer-events-none scale-[0.99] blur-2xl' : ''
       }`}
     >
-      {/* Top Cyberpunk Stealth Bar */}
-      <header className="pt-safe shrink-0 z-20 border-b border-cyan-500/20 bg-[#050811]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-4xl items-center justify-between gap-2 px-2.5 sm:gap-3 sm:px-6">
-          {/* Brand + Live Status */}
+      {lampFlashKey > 0 && (
+        <div
+          key={lampFlashKey}
+          aria-hidden="true"
+          className="animate-lamp-flash pointer-events-none fixed inset-0 z-30 bg-[radial-gradient(ellipse_at_top,_rgba(253,230,138,0.28),_rgba(255,255,255,0.06)_48%,_transparent_75%)]"
+        />
+      )}
+
+      {/* Top Calm Stealth Bar */}
+      <header className="pt-safe shrink-0 z-20 border-b border-slate-800/80 bg-[#111318]/95 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-4xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+          {/* Brand + Live Online Status */}
           <div className="flex min-w-0 items-center gap-2">
             <span className="relative inline-flex shrink-0" title={statusLabel}>
-              <Lock className="h-4 w-4 text-cyan-400" />
+              <Lock className="h-4 w-4 text-teal-300/75" />
               <span
-                className={`absolute -right-1 -top-1 h-2 w-2 rounded-full ring-2 ring-[#050811] ${
+                className={`absolute -right-1 -top-1 h-2 w-2 rounded-full ring-2 ring-[#111318] ${
                   transportStatus === 'connected'
                     ? 'bg-emerald-400'
                     : transportStatus === 'connecting'
@@ -703,49 +1286,52 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                 }`}
               />
             </span>
-            <span className="font-display hidden truncate text-sm min-[430px]:inline font-semibold tracking-tight text-slate-100">
-              Özel <span className="text-cyan-400">Kanal</span>
+            <span className="font-display hidden truncate min-[430px]:inline text-sm font-semibold tracking-tight">
+              <span className="text-teal-100/90">Lampoff</span>{' '}
+              <span className="text-teal-300/80">AI</span>
             </span>
-            <span className="hidden items-center gap-1.5 text-xs text-slate-400 sm:inline-flex">
-              <span aria-hidden="true">·</span>
-              {transportStatus === 'connected' ? (
-                <Wifi className="h-3.5 w-3.5 text-cyan-400" />
-              ) : (
-                <WifiOff className="h-3.5 w-3.5 text-rose-400" />
-              )}
-              <span className="whitespace-nowrap">{statusLabel}</span>
-            </span>
+            {(
+              <span className="hidden items-center gap-1.5 text-xs text-slate-500 sm:inline-flex">
+                <span aria-hidden="true">·</span>
+                {transportStatus === 'connected' ? (
+                  <Wifi className="h-3.5 w-3.5 text-slate-400" />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5 text-slate-500" />
+                )}
+                <span className="whitespace-nowrap">{statusLabel}</span>
+              </span>
+            )}
           </div>
 
-          {/* Center Controls: Shared Lamp Switch + Tabs */}
-          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+          {/* Center Controls: One-tap Lamp Flash + Tabs */}
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void handleToggleLamp()}
-              title={prefs.lampOn ? 'Lambayı söndür' : 'Lambayı yak'}
-              className={`flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2 sm:px-2.5 text-xs font-medium transition-all ${
-                prefs.lampOn
-                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-300 shadow-[0_0_16px_-4px_rgba(245,158,11,0.5)] hover:bg-amber-500/25'
-                  : 'border-cyan-500/20 bg-[#0A0F1D] text-slate-400 hover:border-cyan-400/40 hover:text-cyan-200'
+              onClick={() => void handleSendLampFlash()}
+              disabled={!credentials}
+              title="Işık ve titreşim sinyali gönder"
+              aria-label="Işık ve titreşim sinyali gönder"
+              className={`flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                lampFlashing
+                  ? 'border-amber-300/60 bg-amber-300/15 text-amber-100'
+                  : 'border-slate-700/70 bg-[#171A21] text-slate-300 hover:border-slate-600 hover:text-slate-100'
               }`}
             >
-              {prefs.lampOn ? (
-                <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
-              ) : (
-                <LightbulbOff className="h-3.5 w-3.5" />
-              )}
-              <span className="hidden sm:inline">
-                {prefs.lampOn ? 'Lamba Açık' : 'Lamba Kapalı'}
-              </span>
+              <Lightbulb
+                className={`h-3.5 w-3.5 transition-colors ${
+                  lampFlashing ? 'text-amber-200' : 'text-slate-300'
+                }`}
+              />
+              <span className="hidden sm:inline">Lamba</span>
             </button>
 
-            <nav className="flex items-center gap-0.5 rounded-xl sm:gap-1 border border-cyan-500/15 bg-[#0A0F1D] p-1">
+            <nav className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#171A21] p-1">
               <button
                 type="button"
                 onClick={() => setActiveTab('chat')}
                 className={`flex min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2 sm:px-2.5 text-xs font-medium transition-colors ${
                   activeTab === 'chat'
-                    ? 'bg-cyan-500/15 text-cyan-200'
+                    ? 'bg-slate-700/60 text-slate-100'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -757,19 +1343,19 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                 onClick={() => setActiveTab('connect')}
                 className={`flex min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2 sm:px-2.5 text-xs font-medium transition-colors ${
                   activeTab === 'connect'
-                    ? 'bg-cyan-500/15 text-cyan-200'
+                    ? 'bg-slate-700/60 text-slate-100'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 <QrCode className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">QR / Kanal</span>
+                <span className="hidden sm:inline">Eşleş</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('guide')}
                 className={`flex min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2 sm:px-2.5 text-xs font-medium transition-colors ${
                   activeTab === 'guide'
-                    ? 'bg-cyan-500/15 text-cyan-200'
+                    ? 'bg-slate-700/60 text-slate-100'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -781,6 +1367,18 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
           {/* Right Actions: Encrypted Voice Call + Preferences + Panic Hide */}
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            {voiceCall.callState === 'idle' && (
+              <button
+                type="button"
+                onClick={() => void voiceCall.startCall(true)}
+                disabled={!credentials}
+                aria-label="Görüntülü arama başlat"
+                title="Görüntülü görüşme"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] disabled:opacity-40"
+              >
+                <Video className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -790,11 +1388,11 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
               }
               disabled={!credentials}
               aria-label={voiceCall.callState === 'idle' ? 'Gizli sesli arama başlat' : 'Görüşmeyi kapat'}
-              title={voiceCall.callState === 'idle' ? 'Şifreli sesli görüşme' : 'Görüşmeyi bitir'}
-              className={`flex h-9 w-9 items-center sm:h-10 sm:w-10 justify-center rounded-xl border transition-all disabled:opacity-40 ${
+              title={voiceCall.callState === 'idle' ? 'Sesli görüşme' : 'Görüşmeyi bitir'}
+              className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors disabled:opacity-40 ${
                 voiceCall.callState !== 'idle'
-                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300 shadow-[0_0_14px_-3px_rgba(16,185,129,0.6)]'
-                  : 'border-cyan-500/20 bg-[#0A0F1D] text-cyan-300 hover:border-cyan-400/50 hover:bg-cyan-500/10'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700/70 bg-[#171A21] text-slate-300 hover:border-slate-600 hover:bg-[#1E222B]'
               }`}
             >
               {voiceCall.callState !== 'idle' ? (
@@ -805,10 +1403,19 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
             </button>
             <button
               type="button"
+              onClick={() => triggerPrivacyLock('manual')}
+              aria-label="Gizlilik Perdesini Kilitle"
+              title="Gizlilik perdesiyle kilitle"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B]"
+            >
+              <Shield className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setShowSettingsSheet(true)}
               aria-label="Oda Ayarları"
-              title="Cihaz adı ve temizlik"
-              className="flex h-9 w-9 items-center sm:h-10 sm:w-10 justify-center rounded-xl border border-cyan-500/20 bg-[#0A0F1D] text-slate-400 transition-colors hover:border-cyan-400/50 hover:text-cyan-200"
+              title="Cihaz ve gizlilik ayarları"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-400 transition-colors hover:border-slate-600 hover:text-slate-200"
             >
               <SlidersHorizontal className="h-4 w-4" />
             </button>
@@ -827,33 +1434,33 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       </header>
 
       {/* Hidden remote WebRTC audio element (no OS MediaSession metadata leak) */}
-      <audio ref={voiceCall.remoteAudioRef} autoPlay playsInline className="hidden" />
+      <audio ref={voiceCall.remoteAudioRef} autoPlay playsInline className="sr-only" />
 
       {/* Discreet Encrypted P2P Voice Call Bar */}
       {voiceCall.callState !== 'idle' && (
         <div
           data-no-hide="true"
-          className="border-b border-emerald-500/30 bg-[#071318]/95 px-4 py-2.5 backdrop-blur-md sm:px-6"
+          className="border-b border-emerald-500/20 bg-[#151A1E]/95 px-4 py-2.5 backdrop-blur-md sm:px-6"
         >
           <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <Phone className="h-4 w-4 shrink-0 text-emerald-400" />
+              <Phone className="h-4 w-4 shrink-0 text-emerald-400/90" />
               <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-emerald-200">
+                <div className="truncate text-xs font-semibold text-slate-100">
                   {voiceCall.callState === 'ringing'
-                    ? `${voiceCall.peerAlias} gizli sesli görüşme istiyor`
+                    ? `${voiceCall.peerAlias} ${voiceCall.incomingOffer?.video ? 'görüntülü' : 'sesli'} görüşme istiyor`
                     : voiceCall.callState === 'calling'
-                      ? 'Şifreli P2P ses çağrısı gönderiliyor...'
+                      ? 'Aranıyor...'
                       : voiceCall.callState === 'connecting'
                         ? 'DTLS-SRTP ses tüneli kuruluyor...'
-                        : `${voiceCall.peerAlias} ile şifreli sesli görüşme`}
+                        : `${voiceCall.peerAlias} ile görüşme`}
                 </div>
                 <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
                   <span>Uçtan uca DTLS-SRTP · Kayıt tutulmaz</span>
                   {voiceCall.callState === 'connected' && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-emerald-300">
+                      <span className="text-emerald-300/90">
                         {String(Math.floor(voiceCall.elapsedSeconds / 60)).padStart(2, '0')}:
                         {String(voiceCall.elapsedSeconds % 60).padStart(2, '0')}
                       </span>
@@ -869,15 +1476,25 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                   <button
                     type="button"
                     onClick={() => void voiceCall.acceptCall()}
-                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500/90 px-3.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
                   >
-                    <Phone className="h-3.5 w-3.5" />
+                    {voiceCall.incomingOffer?.video ? <Video className="h-3.5 w-3.5" /> : <Phone className="h-3.5 w-3.5" />}
                     <span>Kabul Et</span>
                   </button>
+                  {voiceCall.incomingOffer?.video && (
+                    <button
+                      type="button"
+                      onClick={() => void voiceCall.acceptCall(false)}
+                      className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-[#171A21] px-3 text-xs font-medium text-emerald-200 hover:bg-[#1E222B]"
+                    >
+                      <Phone className="h-3.5 w-3.5" />
+                      <span>Sesli aç</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void voiceCall.hangup(true)}
-                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-700 bg-[#171A21] px-3.5 text-xs font-medium text-slate-200 hover:bg-[#1E222B]"
                   >
                     <PhoneOff className="h-3.5 w-3.5" />
                     <span>Reddet</span>
@@ -891,26 +1508,50 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                     aria-label={voiceCall.isMuted ? 'Mikrofonu aç' : 'Mikrofonu kapat'}
                     className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium ${
                       voiceCall.isMuted
-                        ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                        : 'border-cyan-500/25 bg-[#0A0F1D] text-slate-200 hover:border-cyan-400/50'
+                        ? 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                        : 'border-slate-700 bg-[#171A21] text-slate-200 hover:border-slate-600'
                     }`}
                   >
                     {voiceCall.isMuted ? (
                       <>
-                        <MicOff className="h-3.5 w-3.5 text-amber-400" />
+                        <MicOff className="h-3.5 w-3.5 text-amber-300" />
                         <span>Sessizde</span>
                       </>
                     ) : (
                       <>
-                        <Mic className="h-3.5 w-3.5 text-cyan-300" />
+                        <Mic className="h-3.5 w-3.5 text-slate-300" />
                         <span>Mikrofon</span>
                       </>
                     )}
                   </button>
+                  {voiceCall.isVideo && voiceCall.localStream && voiceCall.localStream.getVideoTracks().length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={voiceCall.toggleCamera}
+                        aria-label={voiceCall.cameraOff ? 'Kamerayı aç' : 'Kamerayı kapat'}
+                        className={`flex min-h-[38px] items-center rounded-xl border px-3 text-xs font-medium ${
+                          voiceCall.cameraOff
+                            ? 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                            : 'border-slate-700 bg-[#171A21] text-slate-200 hover:border-slate-600'
+                        }`}
+                      >
+                        {voiceCall.cameraOff ? <VideoOff className="h-3.5 w-3.5" /> : <Video className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void voiceCall.switchCamera()}
+                        aria-label="Kamerayı çevir"
+                        className="flex min-h-[38px] items-center rounded-xl border border-slate-700 bg-[#171A21] px-3 text-xs font-medium text-slate-200 hover:border-slate-600"
+                      >
+                        <SwitchCamera className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => void voiceCall.hangup(true)}
-                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-950/35 px-3.5 text-xs font-medium text-rose-200 hover:bg-rose-950/55"
                   >
                     <PhoneOff className="h-3.5 w-3.5" />
                     <span>Bitir</span>
@@ -919,6 +1560,25 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
               )}
             </div>
           </div>
+
+          {voiceCall.isVideo && voiceCall.callState !== 'ringing' && (
+            <CallVideoPanel
+              local={voiceCall.localStream}
+              remote={voiceCall.remoteStream}
+              cameraOff={voiceCall.cameraOff}
+              connected={voiceCall.callState === 'connected'}
+              peerAlias={voiceCall.peerAlias}
+            />
+          )}
+
+          <p className="mx-auto mt-2 max-w-3xl border-t border-slate-800/80 pt-1.5 text-[11px] leading-relaxed text-slate-400">
+            <span className="font-semibold text-emerald-300/90">Gizli Arka Plan:</span> Gizle / Esc ile
+            AI ekranına geçseniz de görüşme görünmeden devam eder. AI ekranında kapatmak için{' '}
+            <span className="font-medium text-slate-200">ayarlar simgesine basılı tutun</span>, en alt
+            nota <span className="font-medium text-slate-200">çift dokunun</span> veya sohbete{' '}
+            <span className="font-mono text-slate-200">/kapat</span> yazın (mikrofon:{' '}
+            <span className="font-mono text-slate-200">/sessiz</span>).
+          </p>
         </div>
       )}
 
@@ -926,7 +1586,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
       <main className={`scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${activeTab === 'chat' ? '' : 'pb-safe'}`}>
         {!cryptoSupported && (
           <div className="mx-auto mt-4 max-w-3xl px-4 sm:px-6">
-            <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-xs leading-relaxed text-rose-200">
+            <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-4 text-xs leading-relaxed text-rose-200">
               Web Crypto API kullanılamıyor. Android APK içinde{' '}
               <span className="font-mono">https://</span> (GitHub Pages) veya{' '}
               <span className="font-mono">WebViewAssetLoader</span> kullanın.
@@ -936,26 +1596,17 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
 
         {errorBanner && (
           <div className="mx-auto mt-4 max-w-3xl px-4 sm:px-6">
-            <div className="rounded-xl border border-amber-500/35 bg-amber-950/35 px-4 py-3 text-xs text-amber-200">
+            <div className="rounded-xl border border-amber-500/25 bg-amber-950/25 px-4 py-3 text-xs text-amber-200">
               {errorBanner}
             </div>
           </div>
         )}
 
-        {(pulseWave || lampNotice) && (
+        {lampNotice && (
           <div className="mx-auto mt-3 max-w-3xl px-4 sm:px-6">
-            <div className="flex items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-2 text-xs font-medium text-amber-200 shadow-[0_0_20px_-6px_rgba(245,158,11,0.4)]">
-              {pulseWave ? (
-                <>
-                  <Waves className="h-4 w-4 text-amber-400" />
-                  <span>{pulseWave.alias} sessiz bir nabız gönderdi</span>
-                </>
-              ) : (
-                <>
-                  <Lightbulb className="h-4 w-4 text-amber-400" />
-                  <span>{lampNotice}</span>
-                </>
-              )}
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-2 text-xs font-medium text-amber-200">
+              <Lightbulb className="h-4 w-4 text-amber-300" />
+              <span>{lampNotice}</span>
             </div>
           </div>
         )}
@@ -980,38 +1631,50 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
         {activeTab === 'chat' && (
           <div className="mx-auto flex h-full w-full max-w-3xl flex-col px-4 py-4 sm:px-6">
             {/* Compact Status & Presence Strip */}
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/15 pb-3 text-xs text-slate-400">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3 text-xs text-slate-400">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveTab('connect')}
-                  className="inline-flex items-center gap-1.5 text-cyan-300 hover:text-cyan-200"
+                  className="inline-flex items-center gap-1.5 text-slate-300 hover:text-slate-100"
                 >
-                  <QrCode className="h-3.5 w-3.5" />
+                  <QrCode className="h-3.5 w-3.5 text-slate-400" />
                   <span>{credentials ? credentials.label : prefs.channel.label}</span>
                 </button>
                 <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1.5 text-slate-300">
-                  <Clock className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>12s</span>
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsSheet(true)}
+                  className="inline-flex items-center gap-1.5 text-slate-400 transition-colors hover:text-slate-200"
+                  title="Temizlik süresini ayarla"
+                >
+                  <Clock className="h-3.5 w-3.5 text-slate-400" />
+                  <span>
+                    {prefs.autoPurgeMinutes === 0
+                      ? 'Kalıcı'
+                      : formatAutoPurgeLabel(prefs.autoPurgeMinutes)}
+                  </span>
+                </button>
+                <span aria-hidden="true">·</span>
                 {peerTyping ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-medium text-cyan-300">
-                      {peerTyping.alias} yazıyor...
-                    </span>
-                  </>
+                  <span className="font-medium text-slate-200">
+                    {peerTyping.alias} yazıyor...
+                  </span>
                 ) : peerOnline ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-cyan-300">{peerOnline.alias} odada</span>
-                  </>
-                ) : null}
+                  <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300/95">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    <span>{peerOnline.alias} çevrimiçi</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-slate-500">
+                    <span className="h-1.5 w-1.5 rounded-full bg-slate-600" />
+                    <span>Çevrimdışı</span>
+                  </span>
+                )}
                 {lastSyncAt && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
+                    <span className="font-mono tabular-nums text-slate-500">
                       {new Date(lastSyncAt).toLocaleTimeString('tr-TR', {
                         hour: '2-digit',
                         minute: '2-digit',
@@ -1025,51 +1688,78 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                 type="button"
                 onClick={() => credentials && void syncLast12Hours(credentials)}
                 disabled={isSyncing || !credentials}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cyan-500/20 bg-[#0A0F1D] px-3 text-xs font-medium text-cyan-200 hover:border-cyan-400/50 disabled:opacity-50"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700/70 bg-[#171A21] px-3 text-xs font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>Yenile</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete((v) => !v)}
+                disabled={!credentials}
+                aria-label="Mesajları sil"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700/70 bg-[#171A21] px-3 text-xs font-medium text-slate-300 hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Sil</span>
+              </button>
             </div>
+
+            {confirmDelete && (
+              <div className="mb-3 rounded-xl border border-rose-500/30 bg-rose-950/20 p-3 text-xs text-slate-200">
+                <div className="mb-2 font-medium">Ne silinsin?</div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMessages('mine-here')}
+                    className="min-h-[36px] rounded-lg bg-slate-100 px-3 font-semibold text-slate-950 hover:bg-white"
+                  >
+                    Bende temizle
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMessages('mine-everywhere')}
+                    className="min-h-[36px] rounded-lg bg-rose-500/80 px-3 font-semibold text-white hover:bg-rose-500"
+                  >
+                    Mesajlarımı herkesten sil
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="min-h-[36px] rounded-lg border border-slate-700 px-3 text-slate-300 hover:text-white"
+                  >
+                    Vazgeç
+                  </button>
+                </div>
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+                  Bende temizle: sadece bu ekran boşalır, karşı taraf kendi kopyasını tutar.
+                  Herkesten sil: senin yazdıkların iki tarafta da silinir, onunkiler kalır.
+                  Silinenler tekrar bağlanınca geri gelmez.
+                </p>
+              </div>
+            )}
 
             {/* Messages Feed */}
             {messages.length === 0 ? (
               <div className="my-auto py-12 text-center">
-                <p className="font-display text-sm font-medium text-cyan-200">
-                  Doğrudan şifreli kanal hazır
+                <p className="font-display text-sm font-medium text-slate-200">
+                  {credentials ? 'Henüz mesaj yok' : 'Önce eşleşin'}
                 </p>
                 <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-                  Kod girmeden hemen yazabilirsiniz. Üstteki lamba anahtarıyla karşı tarafa ışık
-                  yakabilir, alttaki dalga simgesiyle sessiz nabız gönderebilirsiniz.
+                  {credentials
+                    ? 'Yazdığınız her şey cihazda şifrelenir, sadece eşleştiğiniz kişi okuyabilir.'
+                    : 'Üstteki QR simgesine basın, arkadaşınla birbirinizin kodunu tarayın veya yapıştırın.'}
                 </p>
               </div>
             ) : (
               <div className="flex-1 space-y-3 pb-4">
                 {messages.map((msg) => {
+                  if (msg.kind === 'pulse') return null;
                   const remainingSec = msg.expiresAt
                     ? Math.max(0, Math.ceil((msg.expiresAt - nowTick) / 1000))
                     : null;
                   const reactionValues = msg.reactions ? Object.values(msg.reactions) : [];
-
-                  if (msg.kind === 'pulse') {
-                    return (
-                      <div key={msg.id} className="flex justify-center py-1">
-                        <div className="flex items-center gap-2 text-xs text-amber-300/90">
-                          <Waves className="h-3.5 w-3.5 text-amber-400" />
-                          <span>
-                            {msg.isOwn ? `${prefs.alias} nabız gönderdi` : `${msg.senderAlias} nabız gönderdi`}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums text-slate-500">
-                            {new Date(msg.timestamp).toLocaleTimeString('tr-TR', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  }
+                  const isFirstArrival = firstOnlineEffectMsgId === msg.id;
 
                   return (
                     <div
@@ -1079,15 +1769,30 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                       <div
                         data-no-hide="true"
                         className={`select-text group relative max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed sm:max-w-[75%] ${
+                          isFirstArrival ? 'animate-first-msg overflow-hidden' : ''
+                        } ${
                           msg.isOwn
-                            ? 'border border-cyan-400/35 bg-cyan-500/12 text-cyan-50 shadow-[0_0_20px_-10px_rgba(34,211,238,0.45)]'
-                            : 'border border-fuchsia-500/25 bg-[#0A0F1D]/95 text-slate-100'
+                            ? 'border border-slate-700/60 bg-[#1F242E] text-slate-100'
+                            : isFirstArrival
+                              ? 'border border-emerald-400/45 bg-[#192024] text-slate-100'
+                              : 'border border-slate-800 bg-[#171A21] text-slate-200'
                         }`}
                       >
+                        {isFirstArrival && (
+                          <span
+                            aria-hidden="true"
+                            className="animate-first-msg-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-emerald-200/15 to-transparent"
+                          />
+                        )}
+
                         <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                           <span
                             className={`font-medium ${
-                              msg.isOwn ? 'text-cyan-300' : 'text-fuchsia-300'
+                              msg.isOwn
+                                ? 'text-slate-300'
+                                : isFirstArrival
+                                  ? 'text-emerald-300'
+                                  : 'text-slate-300'
                             }`}
                           >
                             {msg.isOwn ? `${prefs.alias} (Sen)` : msg.senderAlias}
@@ -1102,19 +1807,42 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                           {remainingSec !== null && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 font-mono text-amber-400 tabular-nums">
+                              <span className="inline-flex items-center gap-1 font-mono text-amber-300/90 tabular-nums">
                                 <Flame className="h-3 w-3" />
                                 {remainingSec}s
                               </span>
                             </>
                           )}
-                          {msg.status === 'sending' && <span>· Gönderiliyor</span>}
+                          {msg.isOwn && msg.status === 'sending' && <span>· Gönderiliyor</span>}
+                          {msg.isOwn && msg.status === 'sent' && <span>· Gönderildi</span>}
+                          {msg.isOwn && msg.status === 'delivered' && (
+                            <span className="text-emerald-400/90">· İletildi</span>
+                          )}
                           {msg.status === 'failed' && (
-                            <span className="text-rose-400">· Gönderilemedi</span>
+                            <span className="inline-flex items-center gap-1.5 text-rose-400">
+                              <span>· Bekliyor, tekrar denenecek</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleRetryFailedMessage(msg)}
+                                className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-200 hover:bg-rose-500/25"
+                              >
+                                Tekrar dene
+                              </button>
+                            </span>
                           )}
                         </div>
 
-                        <div className="whitespace-pre-wrap break-words">{msg.body}</div>
+                        {(() => {
+                          const fileMeta = parseFileMessage(msg.body);
+                          return fileMeta ? (
+                            <FileCard meta={fileMeta} onError={(m) => setErrorBanner(m)} />
+                          ) : (
+                            <div className="whitespace-pre-wrap break-words">{msg.body}</div>
+                          );
+                        })()}
+                        {msg.isOwn && msg.status === 'failed' && msg.lastError && (
+                          <div className="mt-1 text-[11px] text-rose-300/80">{msg.lastError}</div>
+                        )}
 
                         <div className="mt-1.5 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1 text-xs">
@@ -1128,7 +1856,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                               setReactingMessageId((curr) => (curr === msg.id ? null : msg.id))
                             }
                             aria-label="Tepki ekle"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-cyan-300"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-slate-300"
                           >
                             <SmilePlus className="h-3.5 w-3.5" />
                           </button>
@@ -1141,7 +1869,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                                 key={emoji}
                                 type="button"
                                 onClick={() => void handleSendReaction(msg.id, emoji)}
-                                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#050811] text-sm hover:bg-slate-800"
+                                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#111318] text-sm hover:bg-slate-800"
                               >
                                 {emoji}
                               </button>
@@ -1159,30 +1887,30 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
         )}
       </main>
 
-      {/* Bottom Cyberpunk Composer with Self-Destruct & Pulse */}
+      {/* Bottom Calm Composer with Self-Destruct & AI Switch */}
       {activeTab === 'chat' && (
-        <footer className="pb-safe shrink-0 border-t border-cyan-500/20 bg-[#050811]/95 px-4 pt-2.5 backdrop-blur-md sm:px-6">
+        <footer className="pb-safe shrink-0 border-t border-slate-800/80 bg-[#111318]/95 px-4 pt-2.5 backdrop-blur-md sm:px-6">
           <div className="mx-auto w-full max-w-3xl">
             {/* Ephemeral Timer Selector */}
             <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1 rounded-xl border border-cyan-500/15 bg-[#0A0F1D] p-1">
+              <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#171A21] p-1">
                 <button
                   type="button"
                   onClick={() => setTtlSeconds(0)}
                   className={`min-h-[30px] whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
                     ttlSeconds === 0
-                      ? 'bg-cyan-500/15 text-cyan-200'
+                      ? 'bg-slate-700/60 text-slate-100'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Normal (12s)
+                  Normal
                 </button>
                 <button
                   type="button"
                   onClick={() => setTtlSeconds(30)}
                   className={`flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
                     ttlSeconds === 30
-                      ? 'bg-amber-500/20 text-amber-300'
+                      ? 'bg-amber-500/15 text-amber-200'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -1194,7 +1922,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                   onClick={() => setTtlSeconds(120)}
                   className={`flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
                     ttlSeconds === 120
-                      ? 'bg-amber-500/20 text-amber-300'
+                      ? 'bg-amber-500/15 text-amber-200'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -1208,19 +1936,47 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
               </span>
             </div>
 
+            {uploadState && (
+              <div className="mb-2 flex items-center gap-2 text-[11px] text-slate-400">
+                <Paperclip className="h-3 w-3 shrink-0" />
+                <span className="truncate">{uploadState.name}</span>
+                <div className="h-1 flex-1 overflow-hidden rounded bg-slate-800">
+                  <div
+                    className="h-full bg-slate-300 transition-all"
+                    style={{ width: `${Math.round(uploadState.progress * 100)}%` }}
+                  />
+                </div>
+                <span className="tabular-nums">%{Math.round(uploadState.progress * 100)}</span>
+              </div>
+            )}
             <div className="flex items-end gap-2">
               <button
                 type="button"
-                onClick={() => void handleSendPulse()}
-                disabled={!credentials || isSending}
-                title="Sessiz nabız gönder"
-                aria-label="Sessiz nabız gönder"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-[#0A0F1D] text-amber-400 transition-all hover:border-amber-400/60 hover:bg-amber-500/10 disabled:opacity-40"
+                onClick={handlePanicHide}
+                title="AI kısmına geç"
+                aria-label="AI kısmına geç"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] hover:text-slate-100"
               >
-                <Waves className="h-5 w-5" />
+                <EyeOff className="h-5 w-5" />
               </button>
 
-              <div className="flex flex-1 items-end gap-2 rounded-xl border border-cyan-500/25 bg-[#0A0F1D] px-3.5 py-1.5 transition-all focus-within:border-cyan-400/80 focus-within:bg-[#0D1426] focus-within:shadow-[0_0_24px_-6px_rgba(34,211,238,0.4)]">
+              <div className="flex flex-1 items-end gap-2 rounded-xl border border-slate-800 bg-[#171A21] px-2 py-1.5 transition-colors focus-within:border-slate-600 focus-within:bg-[#1B1F27]">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => void handleFileChosen(e)}
+                />
+                <button
+                  type="button"
+                  onClick={handlePickFile}
+                  disabled={!credentials || !!uploadState}
+                  aria-label="Dosya gönder"
+                  title="Dosya gönder"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
                 <textarea
                   rows={1}
                   value={draft}
@@ -1229,7 +1985,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                   placeholder={
                     ttlSeconds > 0
                       ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
-                      : 'Şifreli mesaj yazın...'
+                      : 'Mesaj yazın...'
                   }
                   className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
@@ -1237,8 +1993,8 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                   type="button"
                   onClick={() => void handleSendSecretMessage()}
                   disabled={!draft.trim() || isSending || !credentials}
-                  aria-label="Şifreli mesaj gönder"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-400 text-slate-950 shadow-[0_0_14px_-2px_rgba(34,211,238,0.55)] transition-all hover:bg-cyan-300 disabled:opacity-35 disabled:shadow-none"
+                  aria-label="Mesaj gönder"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35"
                 >
                   <ArrowUp className="h-4 w-4" />
                 </button>
@@ -1248,7 +2004,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
         </footer>
       )}
 
-      {/* Compact Room Settings Sheet */}
+      {/* Compact Room & Privacy Curtain Settings Sheet */}
       {showSettingsSheet && (
         <div
           data-no-hide="true"
@@ -1256,7 +2012,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
           onClick={() => setShowSettingsSheet(false)}
         >
           <div
-            className="w-full max-w-md space-y-5 rounded-2xl border border-cyan-500/25 bg-[#0A0F1D] p-5 shadow-2xl"
+            className="max-h-[88dvh] w-full max-w-md space-y-5 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#171A21] p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-4">
@@ -1267,7 +2023,7 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                 type="button"
                 onClick={() => setShowSettingsSheet(false)}
                 aria-label="Kapat"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-200"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1287,52 +2043,297 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
                   maxLength={24}
                   value={aliasInput}
                   onChange={(e) => setAliasInput(e.target.value)}
-                  className="min-h-[44px] flex-1 rounded-xl border border-cyan-500/25 bg-[#050811] px-3.5 text-sm text-slate-100 focus:border-cyan-400 focus:outline-none"
+                  className="min-h-[44px] flex-1 rounded-xl border border-slate-700 bg-[#111318] px-3.5 text-sm text-slate-100 focus:border-slate-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={handleSaveAlias}
-                  className="min-h-[44px] rounded-xl bg-cyan-400 px-4 text-xs font-semibold text-slate-950 hover:bg-cyan-300"
+                  className="min-h-[44px] rounded-xl bg-slate-200 px-4 text-xs font-semibold text-slate-900 hover:bg-white"
                 >
                   Kaydet
                 </button>
               </div>
             </div>
 
-            <div className="flex items-start justify-between gap-4 border-t border-cyan-500/15 pt-4">
-              <div>
-                <div className="text-xs font-medium text-slate-200">
-                  12 Saatlik Otomatik Yerel Temizlik
+            {/* Privacy Curtain Settings */}
+            <div className="space-y-4 border-t border-slate-800 pt-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                    <Shield className="h-3.5 w-3.5 text-slate-400" />
+                    <span>Gizlilik Perdesi (Privacy Curtain)</span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                    Arka plana geçildiğinde veya hareketsiz kalınca ekranı bulanıklaştırıp kilitler.
+                  </p>
                 </div>
-                <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  Sunucu eski mesajları 7 gün sonra siler; açıkken cihazdaki geçmişten de temizlenir.
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={prefs.autoPurge12h}
-                onClick={() =>
-                  setPrefs((prev) => ({ ...prev, autoPurge12h: !prev.autoPurge12h }))
-                }
-                className={`relative mt-0.5 h-7 w-12 shrink-0 rounded-full transition-colors ${
-                  prefs.autoPurge12h ? 'bg-cyan-500' : 'bg-slate-700'
-                }`}
-              >
-                <span
-                  className={`block h-5 w-5 translate-y-1 rounded-full bg-white transition-transform ${
-                    prefs.autoPurge12h ? 'translate-x-6' : 'translate-x-1'
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={prefs.privacyCurtain.enabled}
+                  onClick={() =>
+                    setPrefs((prev) => ({
+                      ...prev,
+                      privacyCurtain: {
+                        ...prev.privacyCurtain,
+                        enabled: !prev.privacyCurtain.enabled,
+                      },
+                    }))
+                  }
+                  className={`relative mt-0.5 h-7 w-12 shrink-0 rounded-full transition-colors ${
+                    prefs.privacyCurtain.enabled ? 'bg-slate-400' : 'bg-slate-700'
                   }`}
-                />
-              </button>
+                >
+                  <span
+                    className={`block h-5 w-5 translate-y-1 rounded-full bg-white transition-transform ${
+                      prefs.privacyCurtain.enabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {prefs.privacyCurtain.enabled && (
+                <div className="space-y-3.5 rounded-xl border border-slate-800 bg-[#111318] p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-slate-300">Arka plana geçince kilitle</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={prefs.privacyCurtain.lockOnBackground}
+                      onClick={() =>
+                        setPrefs((prev) => ({
+                          ...prev,
+                          privacyCurtain: {
+                            ...prev.privacyCurtain,
+                            lockOnBackground: !prev.privacyCurtain.lockOnBackground,
+                          },
+                        }))
+                      }
+                      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                        prefs.privacyCurtain.lockOnBackground ? 'bg-slate-400' : 'bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`block h-4 w-4 translate-y-1 rounded-full bg-white transition-transform ${
+                          prefs.privacyCurtain.lockOnBackground ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-slate-300">
+                      Başka pencereye geçince kilitle
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={prefs.privacyCurtain.lockOnWindowBlur}
+                      onClick={() =>
+                        setPrefs((prev) => ({
+                          ...prev,
+                          privacyCurtain: {
+                            ...prev.privacyCurtain,
+                            lockOnWindowBlur: !prev.privacyCurtain.lockOnWindowBlur,
+                          },
+                        }))
+                      }
+                      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                        prefs.privacyCurtain.lockOnWindowBlur ? 'bg-slate-400' : 'bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`block h-4 w-4 translate-y-1 rounded-full bg-white transition-transform ${
+                          prefs.privacyCurtain.lockOnWindowBlur ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                      <span>Hareketsizlik süresi (sn)</span>
+                      <span className="font-mono text-[11px] text-slate-300 tabular-nums">
+                        {prefs.privacyCurtain.inactivitySeconds === 0
+                          ? 'Kapalı'
+                          : `${prefs.privacyCurtain.inactivitySeconds} sn`}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {[0, 15, 30, 60, 180].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() =>
+                            setPrefs((prev) => ({
+                              ...prev,
+                              privacyCurtain: {
+                                ...prev.privacyCurtain,
+                                inactivitySeconds: sec,
+                              },
+                            }))
+                          }
+                          className={`min-h-[32px] rounded-lg px-2.5 font-mono text-[11px] transition-colors ${
+                            prefs.privacyCurtain.inactivitySeconds === sec
+                              ? 'bg-slate-700/80 text-slate-100 ring-1 ring-slate-500'
+                              : 'bg-[#171A21] text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {sec === 0 ? 'Kapalı' : `${sec}s`}
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={0}
+                        max={3600}
+                        aria-label="Özel hareketsizlik saniyesi"
+                        value={prefs.privacyCurtain.inactivitySeconds}
+                        onChange={(e) => {
+                          const val = Math.max(0, Math.min(3600, Number(e.target.value) || 0));
+                          setPrefs((prev) => ({
+                            ...prev,
+                            privacyCurtain: {
+                              ...prev.privacyCurtain,
+                              inactivitySeconds: val,
+                            },
+                          }));
+                        }}
+                        className="h-8 w-20 rounded-lg border border-slate-700 bg-[#171A21] px-2 text-center font-mono text-xs text-slate-100 tabular-nums focus:border-slate-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-300">Kilitlendiğinde ne yapılsın?</div>
+                    <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-[#171A21] p-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrefs((prev) => ({
+                            ...prev,
+                            privacyCurtain: { ...prev.privacyCurtain, lockAction: 'curtain' },
+                          }))
+                        }
+                        className={`min-h-[34px] rounded-lg px-2 text-[11px] font-medium transition-colors ${
+                          prefs.privacyCurtain.lockAction === 'curtain'
+                            ? 'bg-slate-700/80 text-slate-100'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Bulanık Perde
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrefs((prev) => ({
+                            ...prev,
+                            privacyCurtain: { ...prev.privacyCurtain, lockAction: 'disguise' },
+                          }))
+                        }
+                        className={`min-h-[34px] rounded-lg px-2 text-[11px] font-medium transition-colors ${
+                          prefs.privacyCurtain.lockAction === 'disguise'
+                            ? 'bg-slate-700/80 text-slate-100'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        AI&apos;a Gizle
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="curtain-pin-setting"
+                      className="block text-xs text-slate-300"
+                    >
+                      Kilit Açma PIN Kodu (İsteğe bağlı)
+                    </label>
+                    <input
+                      id="curtain-pin-setting"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={16}
+                      value={prefs.privacyCurtain.pinCode}
+                      onChange={(e) =>
+                        setPrefs((prev) => ({
+                          ...prev,
+                          privacyCurtain: {
+                            ...prev.privacyCurtain,
+                            pinCode: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="Boş bırakılırsa tek dokunuşla açılır"
+                      className="mt-1.5 min-h-[40px] w-full rounded-xl border border-slate-700 bg-[#171A21] px-3 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-cyan-500/15 pt-4">
+            <div className="space-y-2.5 border-t border-slate-800 pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium text-slate-200">
+                  Otomatik Yerel Geçmiş Temizliği
+                </div>
+                <span className="font-mono text-[11px] text-slate-300 tabular-nums">
+                  {prefs.autoPurgeMinutes === 0
+                    ? 'Kapalı (Manuel)'
+                    : formatAutoPurgeLabel(prefs.autoPurgeMinutes)}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-slate-400">
+                Cihazdaki sohbet geçmişinin otomatik silinme süresini seçin. Kapalıyken mesajlar
+                yalnızca siz temizlediğinizde silinir.
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { mins: 0, label: 'Kapalı' },
+                  { mins: 15, label: '15 dk' },
+                  { mins: 60, label: '1 sa' },
+                  { mins: 360, label: '6 sa' },
+                  { mins: 720, label: '12 sa' },
+                  { mins: 1440, label: '24 sa' },
+                ].map((opt) => (
+                  <button
+                    key={opt.mins}
+                    type="button"
+                    onClick={() =>
+                      setPrefs((prev) => ({ ...prev, autoPurgeMinutes: opt.mins }))
+                    }
+                    className={`min-h-[32px] rounded-lg px-2.5 font-mono text-[11px] transition-colors ${
+                      prefs.autoPurgeMinutes === opt.mins
+                        ? 'bg-slate-700/80 text-slate-100 ring-1 ring-slate-500'
+                        : 'bg-[#111318] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={43200}
+                    aria-label="Özel temizlik süresi (dakika)"
+                    value={prefs.autoPurgeMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0, Math.min(43200, Number(e.target.value) || 0));
+                      setPrefs((prev) => ({ ...prev, autoPurgeMinutes: val }));
+                    }}
+                    className="h-8 w-20 rounded-lg border border-slate-700 bg-[#111318] px-2 text-center font-mono text-xs text-slate-100 tabular-nums focus:border-slate-500 focus:outline-none"
+                  />
+                  <span className="text-[11px] text-slate-500">dk</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-slate-800 pt-4">
               <span className="text-xs text-slate-400">Cihazdaki tüm gizli mesajları sil:</span>
               <button
                 type="button"
                 onClick={handleClearHistory}
-                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3.5 text-xs font-medium text-rose-200 hover:bg-rose-900/50"
+                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-950/30 px-3.5 text-xs font-medium text-rose-200 hover:bg-rose-950/50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>Geçmişi Temizle</span>
@@ -1342,5 +2343,135 @@ export const SecretChatVault: React.FC<SecretChatVaultProps> = ({ onHide }) => {
         </div>
       )}
     </div>
+
+    {curtainLocked && (
+      <PrivacyCurtainOverlay
+        reason={curtainReason}
+        inactivitySeconds={prefs.privacyCurtain.inactivitySeconds}
+        requiresPin={prefs.privacyCurtain.pinCode.trim().length > 0}
+        onUnlock={handleUnlockCurtain}
+        onDisguise={handlePanicHide}
+      />
+    )}
+    </>
   );
-};
+});
+
+SecretChatVault.displayName = 'SecretChatVault';
+
+function StreamVideo({ stream, muted, className }: { stream: MediaStream | null; muted: boolean; className: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    if (stream) void el.play().catch(() => {});
+  }, [stream]);
+  return <video ref={ref} autoPlay playsInline muted={muted} className={className} />;
+}
+
+function CallVideoPanel({
+  local,
+  remote,
+  cameraOff,
+  connected,
+  peerAlias,
+}: {
+  local: MediaStream | null;
+  remote: MediaStream | null;
+  cameraOff: boolean;
+  connected: boolean;
+  peerAlias: string;
+}) {
+  const remoteHasVideo = Boolean(remote && remote.getVideoTracks().length > 0);
+  return (
+    <div className="relative mx-auto mt-2.5 aspect-[3/4] max-h-[55dvh] w-full max-w-md overflow-hidden rounded-2xl border border-slate-800 bg-black sm:aspect-video sm:max-w-3xl">
+      {/* Sound plays through the hidden audio element; this one is picture only. */}
+      {remoteHasVideo ? (
+        <StreamVideo stream={remote} muted className="h-full w-full object-cover" />
+      ) : (
+        <div className="flex h-full w-full items-center justify-center text-xs text-slate-500">
+          {connected ? `${peerAlias} kamerasını açmadı` : 'Bağlanıyor...'}
+        </div>
+      )}
+      {local && local.getVideoTracks().length > 0 && (
+        <div className="absolute bottom-2.5 right-2.5 h-28 w-20 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-lg sm:h-32 sm:w-24">
+          {cameraOff ? (
+            <div className="flex h-full w-full items-center justify-center">
+              <VideoOff className="h-4 w-4 text-slate-500" />
+            </div>
+          ) : (
+            <StreamVideo stream={local} muted className="h-full w-full -scale-x-100 object-cover" />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) => void }) {
+  const [progress, setProgress] = useState<number | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const blobRef = useRef<Blob | null>(null);
+  const isImage = /^image\/(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(meta.mime);
+
+  useEffect(() => () => {
+    if (preview) URL.revokeObjectURL(preview);
+  }, [preview]);
+
+  const fetchBlob = async (): Promise<Blob> => {
+    if (blobRef.current) return blobRef.current;
+    setProgress(0);
+    try {
+      const blob = await downloadEncryptedFile(meta, setProgress);
+      blobRef.current = blob;
+      return blob;
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  const handleOpen = async () => {
+    try {
+      const blob = await fetchBlob();
+      if (isImage && !preview) {
+        setPreview(URL.createObjectURL(blob));
+        return;
+      }
+      setNote(await saveReceivedFile(blob, meta.name));
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      onError(err instanceof Error ? err.message : 'Dosya alınamadı.');
+    }
+  };
+
+  return (
+    <div className="min-w-[200px] max-w-[280px]">
+      {preview && (
+        <img src={preview} alt={meta.name} className="mb-2 max-h-72 w-full rounded-lg object-contain" />
+      )}
+      <div className="flex items-center gap-2.5 rounded-lg border border-slate-700/70 bg-black/20 p-2">
+        <FileText className="h-5 w-5 shrink-0 text-slate-400" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-xs font-medium text-slate-100">{meta.name}</div>
+          <div className="text-[11px] text-slate-400">
+            {formatBytes(meta.size)}
+            {progress !== null && ` · %${Math.round(progress * 100)}`}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleOpen()}
+          disabled={progress !== null}
+          aria-label={isImage && !preview ? 'Dosyayı aç' : 'Dosyayı kaydet'}
+          className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-slate-200 px-2.5 text-[11px] font-semibold text-slate-900 hover:bg-white disabled:opacity-50"
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span>{isImage && !preview ? 'Aç' : 'Kaydet'}</span>
+        </button>
+      </div>
+      {note && <div className="mt-1 text-[11px] text-slate-400">{note}</div>}
+    </div>
+  );
+}

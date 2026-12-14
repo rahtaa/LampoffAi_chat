@@ -15,20 +15,32 @@ export interface SecretMessageItem {
   body: string;
   timestamp: number;
   isOwn: boolean;
-  status?: 'sending' | 'sent' | 'failed';
+  status?: 'sending' | 'sent' | 'failed' | 'delivered';
+  lastError?: string; // why the last send attempt failed (own messages)
+  lastPublishedAt?: number; // unix ms of the last successful publish (own messages)
   kind?: 'msg' | 'pulse';
   ttl?: number; // seconds
   expiresAt?: number; // unix ms
   reactions?: Record<string, string>; // senderId -> emoji
 }
 
+export interface PrivacyCurtainConfig {
+  enabled: boolean;
+  lockOnBackground: boolean;
+  lockOnWindowBlur: boolean;
+  inactivitySeconds: number; // 0 = disabled, otherwise 5..3600
+  lockAction: 'curtain' | 'disguise';
+  pinCode: string; // optional unlock PIN
+}
+
 export interface VaultPreferences {
   deviceId: string;
   alias: string;
-  autoPurge12h: boolean;
+  autoPurgeMinutes: number; // 0 = disabled (manual only), otherwise 1..43200 minutes
   lampOn: boolean;
   channel: ChannelConfig;
   ecdhKeyPair?: StoredEcdhKeyPair;
+  privacyCurtain: PrivacyCurtainConfig;
 }
 
 const COVER_KEY = 'lampoff_assistant_threads_v1';
@@ -36,7 +48,14 @@ const THEME_KEY = 'lampoff_theme_pref_v1';
 const VAULT_PREFS_KEY = 'lampoff_model_calibration_v3';
 const VAULT_MSG_PREFIX = 'lampoff_ctx_cache_';
 
-const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+export const DEFAULT_PRIVACY_CURTAIN: PrivacyCurtainConfig = {
+  enabled: true,
+  lockOnBackground: true,
+  lockOnWindowBlur: false,
+  inactivitySeconds: 45,
+  lockAction: 'curtain',
+  pinCode: '',
+};
 
 export function loadThemePreference(): 'light' | 'dark' {
   try {
@@ -80,16 +99,58 @@ export function loadVaultPreferences(): VaultPreferences {
     const raw = localStorage.getItem(VAULT_PREFS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<VaultPreferences>;
+      const rawCurtain = parsed.privacyCurtain;
+      const privacyCurtain: PrivacyCurtainConfig = {
+        enabled:
+          typeof rawCurtain?.enabled === 'boolean'
+            ? rawCurtain.enabled
+            : DEFAULT_PRIVACY_CURTAIN.enabled,
+        lockOnBackground:
+          typeof rawCurtain?.lockOnBackground === 'boolean'
+            ? rawCurtain.lockOnBackground
+            : DEFAULT_PRIVACY_CURTAIN.lockOnBackground,
+        lockOnWindowBlur:
+          typeof rawCurtain?.lockOnWindowBlur === 'boolean'
+            ? rawCurtain.lockOnWindowBlur
+            : DEFAULT_PRIVACY_CURTAIN.lockOnWindowBlur,
+        inactivitySeconds:
+          typeof rawCurtain?.inactivitySeconds === 'number' &&
+          rawCurtain.inactivitySeconds >= 0 &&
+          rawCurtain.inactivitySeconds <= 3600
+            ? Math.round(rawCurtain.inactivitySeconds)
+            : DEFAULT_PRIVACY_CURTAIN.inactivitySeconds,
+        lockAction:
+          rawCurtain?.lockAction === 'disguise' || rawCurtain?.lockAction === 'curtain'
+            ? rawCurtain.lockAction
+            : DEFAULT_PRIVACY_CURTAIN.lockAction,
+        pinCode: typeof rawCurtain?.pinCode === 'string' ? rawCurtain.pinCode.slice(0, 16) : '',
+      };
+
       return {
-        deviceId: typeof parsed.deviceId === 'string' && parsed.deviceId ? parsed.deviceId : generateRandomId(),
-        alias: typeof parsed.alias === 'string' && parsed.alias ? parsed.alias : detectPlatformLabel(),
-        autoPurge12h: typeof parsed.autoPurge12h === 'boolean' ? parsed.autoPurge12h : true,
+        deviceId:
+          typeof parsed.deviceId === 'string' && parsed.deviceId
+            ? parsed.deviceId
+            : generateRandomId(),
+        alias:
+          typeof parsed.alias === 'string' && parsed.alias
+            ? parsed.alias
+            : detectPlatformLabel(),
+        autoPurgeMinutes:
+          typeof parsed.autoPurgeMinutes === 'number' &&
+          parsed.autoPurgeMinutes >= 0 &&
+          parsed.autoPurgeMinutes <= 43200
+            ? Math.round(parsed.autoPurgeMinutes)
+            : 0,
         lampOn: typeof parsed.lampOn === 'boolean' ? parsed.lampOn : false,
         channel:
-          parsed.channel && typeof parsed.channel === 'object' && parsed.channel.mode
+          parsed.channel &&
+          typeof parsed.channel === 'object' &&
+          parsed.channel.mode &&
+          parsed.channel.mode !== 'direct'
             ? parsed.channel
-            : { mode: 'direct', label: 'Otomatik Ortak Kanal' },
+            : { mode: 'ecdh', label: 'Eşleşme bekleniyor' },
         ecdhKeyPair: parsed.ecdhKeyPair,
+        privacyCurtain,
       };
     }
   } catch {
@@ -99,9 +160,10 @@ export function loadVaultPreferences(): VaultPreferences {
   const defaults: VaultPreferences = {
     deviceId: generateRandomId(),
     alias: detectPlatformLabel(),
-    autoPurge12h: true,
+    autoPurgeMinutes: 0,
     lampOn: false,
-    channel: { mode: 'direct', label: 'Otomatik Ortak Kanal' },
+    channel: { mode: 'ecdh', label: 'Eşleşme bekleniyor' },
+    privacyCurtain: { ...DEFAULT_PRIVACY_CURTAIN },
   };
   saveVaultPreferences(defaults);
   return defaults;
@@ -115,17 +177,19 @@ export function saveVaultPreferences(prefs: VaultPreferences): void {
   }
 }
 
-export function loadTopicMessages(topicId: string, autoPurge12h: boolean): SecretMessageItem[] {
+export function loadTopicMessages(topicId: string, autoPurgeMinutes: number): SecretMessageItem[] {
   try {
     const raw = localStorage.getItem(`${VAULT_MSG_PREFIX}${topicId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const now = Date.now();
+    const purgeMs = autoPurgeMinutes > 0 ? autoPurgeMinutes * 60 * 1000 : 0;
     const filtered = (parsed as SecretMessageItem[]).filter((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.body !== 'string') return false;
+      if (item.kind === 'pulse') return false;
       if (item.expiresAt && now >= item.expiresAt) return false;
-      if (autoPurge12h && now - item.timestamp > TWELVE_HOURS_MS) return false;
+      if (purgeMs > 0 && now - item.timestamp > purgeMs) return false;
       return true;
     });
     return filtered.sort((a, b) => a.timestamp - b.timestamp);
@@ -136,7 +200,7 @@ export function loadTopicMessages(topicId: string, autoPurge12h: boolean): Secre
 
 export function saveTopicMessages(topicId: string, messages: SecretMessageItem[]): void {
   try {
-    localStorage.setItem(`${VAULT_MSG_PREFIX}${topicId}`, JSON.stringify(messages.slice(-200)));
+    localStorage.setItem(`${VAULT_MSG_PREFIX}${topicId}`, JSON.stringify(messages.slice(-500)));
   } catch {
     // Ignore
   }
@@ -145,6 +209,31 @@ export function saveTopicMessages(topicId: string, messages: SecretMessageItem[]
 export function clearTopicMessages(topicId: string): void {
   try {
     localStorage.removeItem(`${VAULT_MSG_PREFIX}${topicId}`);
+  } catch {
+    // Ignore
+  }
+}
+
+const VAULT_CUT_PREFIX = 'lampoff_ctx_cut_';
+
+/**
+ * Messages sent at or before this time were deleted and must never come back.
+ * Without senderId: everything on this device ("bende temizle").
+ * With senderId: only that sender's messages ("herkesten sil").
+ */
+export function getClearedAt(topicId: string, senderId?: string): number {
+  try {
+    const key = senderId ? `${VAULT_CUT_PREFIX}${topicId}:${senderId}` : `${VAULT_CUT_PREFIX}${topicId}`;
+    return Number(localStorage.getItem(key)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setClearedAt(topicId: string, ts: number, senderId?: string): void {
+  try {
+    const key = senderId ? `${VAULT_CUT_PREFIX}${topicId}:${senderId}` : `${VAULT_CUT_PREFIX}${topicId}`;
+    if (ts > (Number(localStorage.getItem(key)) || 0)) localStorage.setItem(key, String(ts));
   } catch {
     // Ignore
   }

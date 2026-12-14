@@ -17,7 +17,95 @@ export interface ReceivedWireMessage {
   envelope: EncryptedEnvelope;
 }
 
+// Messages are published to every server below at once and read from all of them, so
+// the chat keeps working when one of them is blocked on a network (seen in practice:
+// an ISP blocking ntfy.sh's IPv4 addresses). Payloads are end-to-end encrypted; the
+// servers only see ciphertext. Duplicates are dropped by envelope id on receipt.
 const NTFY_BASE = 'https://ntfy.sh';
+export const BACKUP_SERVERS: string[] = ['https://ntfy.envs.net', 'https://ntfy.adminforge.de'];
+
+export interface TransportBase {
+  kind: 'relay' | 'ntfy';
+  url: string;
+}
+
+/** Our own Cloudflare Worker first (when configured), then the public ntfy servers as backup. */
+export function transportBases(): TransportBase[] {
+  const bases: TransportBase[] = [];
+  if (RELAY_URL) bases.push({ kind: 'relay', url: RELAY_URL });
+  for (const url of [NTFY_BASE, ...BACKUP_SERVERS]) bases.push({ kind: 'ntfy', url });
+  return bases;
+}
+
+function serverLabel(base: TransportBase): string {
+  const host = base.url.replace(/^https?:\/\//, '');
+  return base.kind === 'relay' ? `${host} (ana sunucu)` : host;
+}
+
+function publishUrl(base: TransportBase, topicId: string): string {
+  const t = encodeURIComponent(topicId);
+  return base.kind === 'relay' ? `${base.url}/t/${t}` : `${base.url}/${t}`;
+}
+
+// --- Worker (Cloudflare Durable Object) helpers: times are in ms, keeps 7 days ---
+interface RelayRow {
+  id: string;
+  time: number;
+  message: string;
+}
+const RELAY_HISTORY_MS = 7 * 24 * 3600 * 1000;
+const lastSeenKey = (topicId: string) => `lampoff_relay_seen_${topicId}`;
+
+function relayLastSeen(topicId: string): number {
+  const v = Number(localStorage.getItem(lastSeenKey(topicId)) || 0);
+  // ask 1 min early for clock skew; duplicates are dropped by envelope id
+  return Math.max(v - 60000, Date.now() - RELAY_HISTORY_MS);
+}
+
+function relayMarkSeen(topicId: string, time: number): void {
+  const cur = Number(localStorage.getItem(lastSeenKey(topicId)) || 0);
+  if (time > cur) localStorage.setItem(lastSeenKey(topicId), String(time));
+}
+
+function relayRowToWire(row: RelayRow): ReceivedWireMessage | null {
+  if (!row || typeof row.message !== 'string') return null;
+  const envelope = parseEnvelopeString(row.message);
+  if (!envelope) return null;
+  return { ntfyId: `r${row.id}`, serverTimeMs: Number(row.time) || Date.now(), envelope };
+}
+
+function parseRelayLines(topicId: string, text: string): ReceivedWireMessage[] {
+  const out: ReceivedWireMessage[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line) as RelayRow;
+      const wire = relayRowToWire(row);
+      if (wire) out.push(wire);
+      if (typeof row.time === 'number') relayMarkSeen(topicId, row.time);
+    } catch {
+      // skip malformed line
+    }
+  }
+  return out;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number = 9000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 export function parseEnvelopeString(raw: string): EncryptedEnvelope | null {
   try {
@@ -47,79 +135,39 @@ export async function publishEncryptedMessage(
     throw new Error('Mesaj boyutu aktarım sınırını aşıyor.');
   }
 
-  if (RELAY_URL) {
-    // Kendi sunucumuz + eski sürümlerle uyum için ntfy.sh; biri ulaşırsa yeterli
-    const results = await Promise.allSettled([
-      fetch(`${RELAY_URL}/t/${encodeURIComponent(topicId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: serialized,
-      }).then((r) => {
-        if (!r.ok) throw new Error(`Aktarım sunucusu hatası (${r.status})`);
-      }),
-      ntfyPublish(topicId, serialized),
-    ]);
-    if (results.some((r) => r.status === 'fulfilled')) return;
-    const first = results[0];
-    throw first.status === 'rejected' && first.reason instanceof Error
-      ? first.reason
-      : new Error('Mesaj gönderilemedi.');
-  }
-  await ntfyPublish(topicId, serialized);
-}
-
-async function ntfyPublish(topicId: string, serialized: string): Promise<void> {
-
-  const response = await fetch(`${NTFY_BASE}/${encodeURIComponent(topicId)}`, {
-    method: 'POST',
-    // Use text/plain to keep CORS simple across Safari iOS, Android WebView, and Desktop
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    body: serialized,
+  const attempts = transportBases().map(async (base) => {
+    try {
+      const response = await fetchWithTimeout(
+        publishUrl(base, topicId),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: serialized,
+        },
+        9000
+      );
+      if (!response.ok) throw new Error(`HTTP_${response.status}`);
+    } catch (err) {
+      throw new Error(`${serverLabel(base)}: ${describeNetworkError(err)}`);
+    }
   });
 
-  if (!response.ok) {
-    if (response.status === 429) {
+  try {
+    await Promise.any(attempts);
+  } catch (err: unknown) {
+    const reasons =
+      err instanceof AggregateError
+        ? err.errors.map((e) => (e instanceof Error ? e.message : String(e))).join(', ')
+        : describeNetworkError(err);
+    if (reasons.includes('sunucu cevabı 429')) {
       throw new Error('Çok hızlı mesaj gönderildi. Birkaç saniye bekleyip tekrar deneyin.');
     }
-    throw new Error(`Aktarım sunucusu hatası (${response.status})`);
+    throw new Error(`Sunuculara ulaşılamadı (${reasons}). İnternet, VPN veya güvenlik duvarını kontrol edin.`);
   }
 }
 
-export async function fetchRecentEncryptedMessages(
-  topicId: string,
-  since: string = '12h'
-): Promise<ReceivedWireMessage[]> {
-  if (RELAY_URL) {
-    const [a, b] = await Promise.allSettled([relayFetch(topicId), ntfyFetch(topicId, since)]);
-    if (a.status === 'rejected' && b.status === 'rejected') throw a.reason;
-    const seen = new Set<string>();
-    const out: ReceivedWireMessage[] = [];
-    for (const w of [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]) {
-      if (seen.has(w.envelope.id)) continue;
-      seen.add(w.envelope.id);
-      out.push(w);
-    }
-    return out.sort((x, y) => x.serverTimeMs - y.serverTimeMs);
-  }
-  return ntfyFetch(topicId, since);
-}
-
-async function ntfyFetch(topicId: string, since: string): Promise<ReceivedWireMessage[]> {
-  const url = `${NTFY_BASE}/${encodeURIComponent(topicId)}/json?poll=1&since=${encodeURIComponent(since)}`;
-  const response = await fetch(url, {
-    method: 'GET',
-    cache: 'no-store',
-  });
-
-  if (!response.ok) {
-    throw new Error(`Geçmiş mesajlar alınamadı (${response.status})`);
-  }
-
-  const text = await response.text();
+function parseNdjsonMessages(text: string): ReceivedWireMessage[] {
   if (!text.trim()) return [];
-
   const results: ReceivedWireMessage[] = [];
   const lines = text.split('\n');
   for (const line of lines) {
@@ -139,8 +187,34 @@ async function ntfyFetch(topicId: string, since: string): Promise<ReceivedWireMe
       // Skip malformed line
     }
   }
-
   return results;
+}
+
+export async function fetchRecentEncryptedMessages(
+  topicId: string,
+  since: string = '12h'
+): Promise<ReceivedWireMessage[]> {
+  const results = await Promise.allSettled(
+    transportBases().map(async (base) => {
+      const url =
+        base.kind === 'relay'
+          ? `${base.url}/t/${encodeURIComponent(topicId)}?since=${relayLastSeen(topicId)}`
+          : `${base.url}/${encodeURIComponent(topicId)}/json?poll=1&since=${encodeURIComponent(since)}`;
+      const response = await fetchWithTimeout(url, { method: 'GET', cache: 'no-store' }, 9000);
+      if (!response.ok) throw new Error(`HTTP_${response.status}`);
+      const text = await response.text();
+      return base.kind === 'relay' ? parseRelayLines(topicId, text) : parseNdjsonMessages(text);
+    })
+  );
+  const ok = results.filter(
+    (r): r is PromiseFulfilledResult<ReceivedWireMessage[]> => r.status === 'fulfilled'
+  );
+  if (ok.length === 0) {
+    throw new Error('Geçmiş mesajlar alınamadı: hiçbir sunucuya ulaşılamadı.');
+  }
+  const byId = new Map<string, ReceivedWireMessage>();
+  for (const r of ok) for (const w of r.value) if (!byId.has(w.envelope.id)) byId.set(w.envelope.id, w);
+  return Array.from(byId.values()).sort((x, y) => x.serverTimeMs - y.serverTimeMs);
 }
 
 export interface StreamHandlers {
@@ -154,216 +228,170 @@ export function subscribeEncryptedStream(
   since: string,
   handlers: StreamHandlers
 ): () => void {
-  if (RELAY_URL) {
-    // İki yoldan da dinle; aynı zarfı bir kez ilet, biri bağlıysa "bağlı" say
-    const seen = new Set<string>();
-    const status: Record<'r' | 'n', TransportStatus> = { r: 'connecting', n: 'connecting' };
-    const emitStatus = () => {
-      const v = Object.values(status);
-      handlers.onStatusChange(
-        v.includes('connected') ? 'connected' : v.includes('connecting') ? 'connecting' : v[0]
-      );
-    };
-    const wrap = (key: 'r' | 'n'): StreamHandlers => ({
-      onStatusChange: (st) => {
-        status[key] = st;
-        emitStatus();
-      },
-      onMessage: (wire) => {
-        if (seen.has(wire.envelope.id)) return;
-        seen.add(wire.envelope.id);
-        if (seen.size > 5000) seen.clear();
-        handlers.onMessage(wire);
-      },
-      onError: () => {},
-    });
-    const stopR = relaySubscribe(topicId, wrap('r'));
-    const stopN = ntfySubscribe(topicId, since, wrap('n'));
-    return () => {
-      stopR();
-      stopN();
-      handlers.onStatusChange('disconnected');
-    };
-  }
-  return ntfySubscribe(topicId, since, handlers);
-}
-
-function ntfySubscribe(topicId: string, since: string, handlers: StreamHandlers): () => void {
   let closed = false;
-  let source: EventSource | null = null;
-  let reconnectTimer: number | null = null;
-  let attempt = 0;
+  const bases = transportBases();
+  const state = new Map<string, boolean>(); // base -> connected
+  const seen = new Set<string>(); // envelope ids already delivered from any server
+  const stops: Array<() => void> = [];
 
-  const connect = () => {
+  // Report only changes of the combined state: one backup server failing and retrying
+  // must not look like a fresh "connected" event (that re-sent presence every few seconds).
+  let lastReported: TransportStatus | null = null;
+  const report = () => {
     if (closed) return;
-    handlers.onStatusChange('connecting');
-
-    const url = `${NTFY_BASE}/${encodeURIComponent(topicId)}/sse?since=${encodeURIComponent(since)}`;
-    source = new EventSource(url);
-
-    source.onopen = () => {
-      if (closed) return;
-      attempt = 0;
-      handlers.onStatusChange('connected');
-    };
-
-    source.onmessage = (event) => {
-      if (closed) return;
-      try {
-        const evt = JSON.parse(event.data) as NtfyRawEvent;
-        if (evt.event !== 'message' || typeof evt.message !== 'string') return;
-        const envelope = parseEnvelopeString(evt.message);
-        if (!envelope) return;
-        handlers.onMessage({
-          ntfyId: evt.id,
-          serverTimeMs: (evt.time || Math.floor(Date.now() / 1000)) * 1000,
-          envelope,
-        });
-      } catch {
-        // Ignore non-JSON keepalive
-      }
-    };
-
-    source.onerror = () => {
-      if (closed) return;
-      source?.close();
-      source = null;
-      handlers.onStatusChange('error');
-      attempt += 1;
-      const delayMs = Math.min(15000, 1500 * Math.pow(1.6, Math.min(attempt, 5)));
-      handlers.onError?.('Canlı akış yeniden bağlanıyor...');
-      reconnectTimer = window.setTimeout(connect, delayMs);
-    };
+    const anyUp = Array.from(state.values()).some(Boolean);
+    const next: TransportStatus = anyUp ? 'connected' : 'error';
+    if (next === lastReported) return;
+    lastReported = next;
+    handlers.onStatusChange(next);
   };
 
-  connect();
+  handlers.onStatusChange('connecting');
+
+  const deliver = (wire: ReceivedWireMessage) => {
+    if (closed || seen.has(wire.envelope.id)) return;
+    seen.add(wire.envelope.id);
+    if (seen.size > 5000) seen.clear();
+    handlers.onMessage(wire);
+  };
+  const setUp = (key: string, up: boolean) => {
+    state.set(key, up);
+    report();
+  };
+
+  for (const base of bases) {
+    if (base.kind === 'relay') {
+      stops.push(subscribeRelay(base, topicId, deliver, (up) => setUp(base.url, up), () => closed));
+      continue;
+    }
+    let source: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
+
+    const connect = () => {
+      if (closed) return;
+      source = new EventSource(
+        `${base.url}/${encodeURIComponent(topicId)}/sse?since=${encodeURIComponent(since)}`
+      );
+      source.onopen = () => {
+        if (closed) return;
+        attempt = 0;
+        setUp(base.url, true);
+      };
+      source.onmessage = (event) => {
+        if (closed) return;
+        try {
+          const evt = JSON.parse(event.data) as NtfyRawEvent;
+          if (evt.event !== 'message' || typeof evt.message !== 'string') return;
+          const envelope = parseEnvelopeString(evt.message);
+          if (!envelope) return;
+          deliver({
+            ntfyId: evt.id,
+            serverTimeMs: (evt.time || Math.floor(Date.now() / 1000)) * 1000,
+            envelope,
+          });
+        } catch {
+          // Ignore non-JSON keepalive
+        }
+      };
+      source.onerror = () => {
+        if (closed) return;
+        source?.close();
+        source = null;
+        setUp(base.url, false);
+        attempt += 1;
+        const delayMs = Math.min(30000, 1500 * Math.pow(1.6, Math.min(attempt, 7)));
+        reconnectTimer = window.setTimeout(connect, delayMs);
+      };
+    };
+
+    connect();
+    stops.push(() => {
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      source?.close();
+      source = null;
+    });
+  }
 
   return () => {
     closed = true;
-    if (reconnectTimer !== null) {
-      window.clearTimeout(reconnectTimer);
-    }
-    if (source) {
-      source.close();
-      source = null;
-    }
+    stops.forEach((stop) => stop());
     handlers.onStatusChange('disconnected');
   };
 }
 
-// --- Kendi sunucumuz (Cloudflare Worker + Durable Object) ---
-
-interface RelayRow {
-  id: string;
-  time: number;
-  message: string;
-}
-
-const RELAY_HISTORY_MS = 7 * 24 * 3600 * 1000;
-const lastSeenKey = (topicId: string) => `lampoff_relay_seen_${topicId}`;
-
-function getLastSeen(topicId: string): number {
-  const v = Number(localStorage.getItem(lastSeenKey(topicId)) || 0);
-  // Sunucu saati ile küçük farklar için 1 dk geriden iste; tekrarları uygulama eler
-  return Math.max(v - 60000, Date.now() - RELAY_HISTORY_MS);
-}
-
-function markSeen(topicId: string, time: number): void {
-  const cur = Number(localStorage.getItem(lastSeenKey(topicId)) || 0);
-  if (time > cur) localStorage.setItem(lastSeenKey(topicId), String(time));
-}
-
-function rowToWire(row: RelayRow): ReceivedWireMessage | null {
-  const envelope = parseEnvelopeString(row.message);
-  if (!envelope) return null;
-  return { ntfyId: `r${row.id}`, serverTimeMs: row.time, envelope };
-}
-
-async function relayFetch(topicId: string): Promise<ReceivedWireMessage[]> {
-  const url = `${RELAY_URL}/t/${encodeURIComponent(topicId)}?since=${getLastSeen(topicId)}`;
-  const response = await fetch(url, { cache: 'no-store' });
-  if (!response.ok) throw new Error(`Geçmiş mesajlar alınamadı (${response.status})`);
-  const out: ReceivedWireMessage[] = [];
-  for (const line of (await response.text()).split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line) as RelayRow;
-      const wire = rowToWire(row);
-      if (wire) out.push(wire);
-      markSeen(topicId, row.time);
-    } catch {
-      // bozuk satırı atla
-    }
-  }
-  return out;
-}
-
-function relaySubscribe(topicId: string, handlers: StreamHandlers): () => void {
-  let closed = false;
+function subscribeRelay(
+  base: TransportBase,
+  topicId: string,
+  deliver: (wire: ReceivedWireMessage) => void,
+  setUp: (up: boolean) => void,
+  isClosed: () => boolean
+): () => void {
   let ws: WebSocket | null = null;
   let reconnectTimer: number | null = null;
   let pingTimer: number | null = null;
   let attempt = 0;
-  const wsBase = RELAY_URL.replace(/^http/, 'ws');
+  let stopped = false;
+  const wsBase = base.url.replace(/^http/, 'ws');
+  const dead = () => stopped || isClosed();
 
-  const clearTimers = () => {
+  const clearPing = () => {
     if (pingTimer !== null) window.clearInterval(pingTimer);
     pingTimer = null;
   };
-
   const scheduleReconnect = () => {
-    if (closed || reconnectTimer !== null) return;
+    if (dead() || reconnectTimer !== null) return;
     attempt += 1;
-    const delayMs = Math.min(10000, 800 * Math.pow(1.6, Math.min(attempt, 6)));
+    const delayMs = Math.min(30000, 1000 * Math.pow(1.6, Math.min(attempt, 8)));
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
       connect();
     }, delayMs);
   };
-
   const connect = () => {
-    if (closed) return;
-    handlers.onStatusChange('connecting');
-    const socket = new WebSocket(`${wsBase}/t/${encodeURIComponent(topicId)}/ws?since=${getLastSeen(topicId)}`);
+    if (dead()) return;
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(`${wsBase}/t/${encodeURIComponent(topicId)}/ws?since=${relayLastSeen(topicId)}`);
+    } catch {
+      scheduleReconnect();
+      return;
+    }
     ws = socket;
-
     socket.onopen = () => {
-      if (closed) return;
+      if (dead()) return;
       attempt = 0;
-      handlers.onStatusChange('connected');
-      clearTimers();
+      setUp(true);
+      clearPing();
       pingTimer = window.setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send('ping');
       }, 25000);
     };
-
     socket.onmessage = (event) => {
-      if (closed || event.data === 'pong') return;
+      if (dead() || event.data === 'pong') return;
       try {
         const row = JSON.parse(String(event.data)) as RelayRow;
-        const wire = rowToWire(row);
-        markSeen(topicId, row.time);
-        if (wire) handlers.onMessage(wire);
+        const wire = relayRowToWire(row);
+        if (typeof row.time === 'number') relayMarkSeen(topicId, row.time);
+        if (wire) deliver(wire);
       } catch {
-        // yok say
+        // ignore
       }
     };
-
     socket.onclose = () => {
-      clearTimers();
-      if (closed) return;
-      handlers.onStatusChange('error');
-      handlers.onError?.('Canlı bağlantı yeniden kuruluyor...');
+      clearPing();
+      if (ws === socket) ws = null;
+      if (dead()) return;
+      setUp(false);
       scheduleReconnect();
     };
-
     socket.onerror = () => {
-      try { socket.close(); } catch { /* kapalı */ }
+      try { socket.close(); } catch { /* already closed */ }
     };
   };
-
   const onVisible = () => {
-    if (document.visibilityState === 'visible' && (!ws || ws.readyState > WebSocket.OPEN)) {
+    if (dead() || document.visibilityState !== 'visible') return;
+    if (!ws || ws.readyState > WebSocket.OPEN) {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
       attempt = 0;
@@ -371,16 +399,63 @@ function relaySubscribe(topicId: string, handlers: StreamHandlers): () => void {
     }
   };
   document.addEventListener('visibilitychange', onVisible);
-
   connect();
-
   return () => {
-    closed = true;
-    clearTimers();
+    stopped = true;
+    clearPing();
     document.removeEventListener('visibilitychange', onVisible);
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-    ws?.close();
+    try { ws?.close(); } catch { /* ignore */ }
     ws = null;
-    handlers.onStatusChange('disconnected');
   };
+}
+
+export function describeNetworkError(err: unknown): string {
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') return 'zaman aşımı';
+    if (err.message.startsWith('HTTP_')) return `sunucu cevabı ${err.message.slice(5)}`;
+    return err.message || err.name;
+  }
+  return String(err);
+}
+
+export interface ConnectionTestResult {
+  servers: Array<{ name: string; send: string; receive: string }>;
+  ms: number;
+}
+
+/** Sends one harmless test message to a random topic on each server and reads it back. */
+export async function testNtfyConnection(): Promise<ConnectionTestResult> {
+  const started = Date.now();
+  const topic = `lo-test-${Math.random().toString(36).slice(2, 12)}`;
+  const testId = `test-${Math.random().toString(36).slice(2, 12)}`;
+  const servers = await Promise.all(
+    transportBases().map(async (base) => {
+      let send = 'ok';
+      let receive = 'ok';
+      // The Worker only accepts envelope-shaped bodies; this one carries no content.
+      const body = base.kind === 'relay' ? JSON.stringify({ v: 1, id: testId, iv: '', ct: 'test' }) : 'test';
+      const marker = base.kind === 'relay' ? testId : '"test"';
+      try {
+        const r = await fetchWithTimeout(publishUrl(base, topic), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body,
+        }, 9000);
+        if (!r.ok) send = `sunucu cevabı ${r.status}`;
+      } catch (e) {
+        send = describeNetworkError(e);
+      }
+      try {
+        const url = base.kind === 'relay' ? `${base.url}/t/${topic}?since=0` : `${base.url}/${topic}/json?poll=1&since=10m`;
+        const r = await fetchWithTimeout(url, { method: 'GET', cache: 'no-store' }, 9000);
+        if (!r.ok) receive = `sunucu cevabı ${r.status}`;
+        else if (send === 'ok' && !(await r.text()).includes(marker)) receive = 'mesaj geri okunamadı';
+      } catch (e) {
+        receive = describeNetworkError(e);
+      }
+      return { name: serverLabel(base), send, receive };
+    })
+  );
+  return { servers, ms: Date.now() - started };
 }

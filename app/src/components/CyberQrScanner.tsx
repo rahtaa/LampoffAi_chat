@@ -158,17 +158,17 @@ export const CyberQrScanner: React.FC<CyberQrScannerProps> = ({ onDetected, onCl
   return (
     <div
       data-no-hide="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-cyan-400/40 bg-[#070B16] shadow-[0_0_40px_-10px_rgba(34,211,238,0.45)]"
+        className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-700/70 bg-[#171A21] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Scanner Header */}
-        <div className="flex items-center justify-between border-b border-cyan-500/20 px-4 py-3">
+        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
           <div className="flex items-center gap-2">
-            <ScanLine className="h-4 w-4 text-cyan-400" />
+            <ScanLine className="h-4 w-4 text-slate-300" />
             <h3 className="font-display text-sm font-semibold tracking-wide text-slate-100">
               Optik QR Tarayıcı
             </h3>
@@ -179,7 +179,7 @@ export const CyberQrScanner: React.FC<CyberQrScannerProps> = ({ onDetected, onCl
               onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
               aria-label="Kamerayı çevir"
               title="Kamerayı çevir"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-cyan-500/10 hover:text-cyan-300"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             >
               <RefreshCw className="h-4 w-4" />
             </button>
@@ -187,15 +187,15 @@ export const CyberQrScanner: React.FC<CyberQrScannerProps> = ({ onDetected, onCl
               type="button"
               onClick={onClose}
               aria-label="Kapat"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
         </div>
 
-        {/* Viewport + Cyberpunk Reticle */}
-        <div className="relative aspect-square w-full overflow-hidden bg-[#03050C]">
+        {/* Viewport + Soft Reticle */}
+        <div className="relative aspect-square w-full overflow-hidden bg-[#0E1015]">
           <video
             ref={videoRef}
             playsInline
@@ -208,29 +208,28 @@ export const CyberQrScanner: React.FC<CyberQrScannerProps> = ({ onDetected, onCl
           {/* Corner HUD Reticle */}
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-10">
             <div className="relative h-full w-full max-h-60 max-w-60">
-              {/* 4 neon corner brackets */}
-              <span className="absolute top-0 left-0 h-7 w-7 border-t-2 border-l-2 border-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.8)]" />
-              <span className="absolute top-0 right-0 h-7 w-7 border-t-2 border-r-2 border-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.8)]" />
-              <span className="absolute bottom-0 left-0 h-7 w-7 border-b-2 border-l-2 border-fuchsia-400 shadow-[0_0_12px_rgba(232,121,249,0.7)]" />
-              <span className="absolute bottom-0 right-0 h-7 w-7 border-b-2 border-r-2 border-fuchsia-400 shadow-[0_0_12px_rgba(232,121,249,0.7)]" />
+              <span className="absolute top-0 left-0 h-7 w-7 border-t-2 border-l-2 border-slate-300/80" />
+              <span className="absolute top-0 right-0 h-7 w-7 border-t-2 border-r-2 border-slate-300/80" />
+              <span className="absolute bottom-0 left-0 h-7 w-7 border-b-2 border-l-2 border-slate-400/70" />
+              <span className="absolute bottom-0 right-0 h-7 w-7 border-b-2 border-r-2 border-slate-400/70" />
 
               {cameraState === 'active' && (
-                <div className="absolute inset-x-2 top-1/2 h-px -translate-y-1/2 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_10px_rgba(34,211,238,0.9)]" />
+                <div className="absolute inset-x-2 top-1/2 h-px -translate-y-1/2 bg-gradient-to-r from-transparent via-slate-300/70 to-transparent" />
               )}
             </div>
           </div>
 
           {cameraState !== 'active' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
-              <Camera className="h-9 w-9 text-cyan-400/70" />
+              <Camera className="h-9 w-9 text-slate-400" />
               <p className="mt-3 text-xs leading-relaxed text-slate-300">{statusMessage}</p>
             </div>
           )}
         </div>
 
         {/* Footer Actions: Status + Image Upload Fallback */}
-        <div className="space-y-3 border-t border-cyan-500/20 bg-[#050811] p-4">
-          <p className="text-center font-mono text-[11px] text-cyan-300/90">{statusMessage}</p>
+        <div className="space-y-3 border-t border-slate-800 bg-[#111318] p-4">
+          <p className="text-center font-mono text-[11px] text-slate-400">{statusMessage}</p>
 
           <input
             ref={fileInputRef}
@@ -242,9 +241,9 @@ export const CyberQrScanner: React.FC<CyberQrScannerProps> = ({ onDetected, onCl
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-cyan-500/30 bg-[#0A0F1D] px-4 text-xs font-medium text-cyan-200 transition-colors hover:border-cyan-400/60 hover:bg-cyan-500/10"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/70 bg-[#1B1F27] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-[#232833]"
           >
-            <ImageUp className="h-4 w-4 text-cyan-400" />
+            <ImageUp className="h-4 w-4 text-slate-300" />
             <span>Görselden / Ekran Görüntüsünden QR Tara</span>
           </button>
         </div>

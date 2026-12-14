@@ -3,13 +3,16 @@
 // /t/<konu>/ws   WebSocket: ?since=ms sonrasını gönderir, sonra canlı akış
 // /api/chat      Kapak AI sohbeti (anahtar sunucuda)
 // /turn          Sesli arama için ICE sunucuları (TURN varsa)
+// /f/<id>/<n>    PUT: şifreli dosya parçası yükle · GET: indir (dosya başına bir oda, 7 gün sonra silinir)
 import { DurableObject } from 'cloudflare:workers';
 
 const MAX_ZARF = 16 * 1024;
 const MAX_MESAJ = 2000;
+const MAX_PARCA = 600 * 1024; // istemci 512 KB'lık parçalar gönderir (+ şifreleme eki)
+const MAX_PARCA_SAYI = 64; // en çok ~32 MB dosya
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
   'Access-Control-Max-Age': '86400',
 };
@@ -75,8 +78,38 @@ export class Oda extends DurableObject {
     return kayit;
   }
 
+  // Dosya parçaları: içerik telefonda şifrelenir, sunucu yalnız okunamayan baytları tutar.
+  async dosya(req, url) {
+    const m = url.pathname.match(/^\/f\/[A-Za-z0-9_-]{16,64}\/(\d{1,3})$/);
+    const n = m ? Number(m[1]) : -1;
+    if (n < 0 || n >= MAX_PARCA_SAYI) return json({ error: 'Geçersiz parça' }, 400);
+    const anahtar = `c${n}`;
+    if (req.method === 'PUT') {
+      const govde = await req.arrayBuffer();
+      if (govde.byteLength === 0 || govde.byteLength > MAX_PARCA) return json({ error: 'Parça boyutu geçersiz' }, 413);
+      if ((await this.ctx.storage.get(anahtar)) !== undefined) return json({ ok: true, vardi: true });
+      await this.ctx.storage.put(anahtar, govde);
+      if ((await this.ctx.storage.getAlarm()) === null) {
+        await this.ctx.storage.setAlarm(Date.now() + this.saklamaMs());
+      }
+      return json({ ok: true });
+    }
+    if (req.method === 'GET') {
+      const veri = await this.ctx.storage.get(anahtar);
+      if (veri === undefined) return json({ error: 'Dosya bulunamadı ya da süresi doldu' }, 404);
+      return new Response(veri, { headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', ...CORS } });
+    }
+    return json({ error: 'Desteklenmiyor' }, 405);
+  }
+
+  async alarm() {
+    // Dosya odası süresi doldu: tüm parçaları sil
+    await this.ctx.storage.deleteAll();
+  }
+
   async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname.startsWith('/f/')) return this.dosya(req, url);
     if (req.headers.get('Upgrade') === 'websocket') {
       const [istemci, sunucu] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(sunucu);
@@ -157,6 +190,8 @@ export default {
     if (p === '/' || p === '/saglik') return json({ ok: true });
     if (p === '/api/chat' && req.method === 'POST') return aiSohbet(req, env);
     if (p === '/turn') return turn(env);
+    const f = p.match(/^\/f\/([A-Za-z0-9_-]{16,64})\/\d{1,3}$/);
+    if (f && (req.method === 'PUT' || req.method === 'GET')) return env.ODA.get(env.ODA.idFromName(`f:${f[1]}`)).fetch(req);
     const m = p.match(/^\/t\/([A-Za-z0-9_-]{4,64})(\/ws)?$/);
     if (m) return env.ODA.get(env.ODA.idFromName(m[1])).fetch(req);
     return json({ error: 'Bulunamadı' }, 404);

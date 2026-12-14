@@ -2,14 +2,17 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CoverAIChat } from './components/CoverAIChat';
-import { SecretChatVault } from './components/SecretChatVault';
+import { SecretChatVault, SecretChatVaultHandle } from './components/SecretChatVault';
 import { loadThemePreference, saveThemePreference } from './lib/storage';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
   const [secretOpen, setSecretOpen] = useState(false);
+  const [hasActiveCall, setHasActiveCall] = useState(false);
+
+  const vaultRef = useRef<SecretChatVaultHandle | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -21,19 +24,74 @@ export default function App() {
     saveThemePreference(theme);
   }, [theme]);
 
+  // When the app goes to the background (app switcher, home button, other window
+  // minimised), drop back to the AI screen so the private room is never what shows up
+  // when someone looks at recent apps or opens the app next time. Native shells also
+  // fire 'lp-background' from their own pause hooks, because the app-switcher preview
+  // can be taken before the page's visibilitychange event runs.
+  useEffect(() => {
+    const backToCover = () => {
+      // Our own file picker hides the page for a moment; stay in the chat for that.
+      const until = (window as unknown as { lpPickingUntil?: number }).lpPickingUntil || 0;
+      if (Date.now() < until) return;
+      setSecretOpen(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') backToCover();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', backToCover);
+    window.addEventListener('lp-background', backToCover);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', backToCover);
+      window.removeEventListener('lp-background', backToCover);
+    };
+  }, []);
+
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  if (secretOpen) {
-    return <SecretChatVault onHide={() => setSecretOpen(false)} />;
-  }
+  const handleStealthHangup = useCallback(() => {
+    if (!hasActiveCall || !vaultRef.current) return false;
+    void vaultRef.current.hangupCall();
+    return true;
+  }, [hasActiveCall]);
+
+  const handleStealthToggleMute = useCallback(() => {
+    if (!hasActiveCall || !vaultRef.current) return false;
+    vaultRef.current.toggleMuteCall();
+    return true;
+  }, [hasActiveCall]);
 
   return (
-    <CoverAIChat
-      theme={theme}
-      onToggleTheme={handleToggleTheme}
-      onOpenSecret={() => setSecretOpen(true)}
-    />
+    <>
+      {!secretOpen && (
+        <CoverAIChat
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onOpenSecret={() => setSecretOpen(true)}
+          onStealthHangup={handleStealthHangup}
+          onStealthToggleMute={handleStealthToggleMute}
+        />
+      )}
+
+      <div
+        className={
+          secretOpen
+            ? 'block'
+            : 'pointer-events-none fixed inset-0 -z-50 overflow-hidden opacity-0'
+        }
+        aria-hidden={!secretOpen}
+      >
+        <SecretChatVault
+          ref={vaultRef}
+          isVisible={secretOpen}
+          onHide={() => setSecretOpen(false)}
+          onCallActiveChange={setHasActiveCall}
+        />
+      </div>
+    </>
   );
 }

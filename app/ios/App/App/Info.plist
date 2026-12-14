@@ -23,9 +23,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>QR kod taramak için kamera kullanılır.</string>
+	<string>QR kod taramak ve görüntülü görüşme için kamera kullanılır.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Sesli arama için mikrofon kullanılır.</string>
+	<string>Sesli ve görüntülü görüşme için mikrofon kullanılır.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
