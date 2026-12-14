@@ -39,6 +39,8 @@ export interface EncryptedEnvelope {
   id: string;
   iv: string;
   ct: string;
+  /** Plain hint for the phone apps' notifier while closed: m = message, l = lamp, c = call. */
+  h?: 'm' | 'l' | 'c';
 }
 
 export type ChannelMode = 'direct' | 'aes-qr' | 'ecdh' | 'manual';
@@ -422,11 +424,13 @@ export async function encryptPayload(
     encoded
   );
 
+  const hint = payload.t === 'msg' ? 'm' : payload.t === 'lamp' ? 'l' : payload.t === 'call-offer' && (!payload.part || payload.part === 1) ? 'c' : undefined;
   return {
     v: 1,
     id: payload.id,
     iv: toBase64(iv),
     ct: toBase64(new Uint8Array(encryptedBuffer)),
+    ...(hint ? { h: hint } : {}),
   };
 }
 

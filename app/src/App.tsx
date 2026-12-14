@@ -65,8 +65,23 @@ export default function App() {
     return true;
   }, [hasActiveCall]);
 
+  // The other side pressed the lamp while we are on the AI screen: a soft warm glow.
+  const [lampGlow, setLampGlow] = useState(0);
+  useEffect(() => {
+    const onLamp = () => setLampGlow((k) => k + 1);
+    window.addEventListener('lp-lamp', onLamp);
+    return () => window.removeEventListener('lp-lamp', onLamp);
+  }, []);
+
   return (
     <>
+      {lampGlow > 0 && (
+        <div
+          key={lampGlow}
+          aria-hidden="true"
+          className="animate-lamp-glow pointer-events-none fixed inset-0 z-[60] bg-[radial-gradient(ellipse_at_top,_rgba(253,214,90,0.55),_rgba(255,190,60,0.18)_45%,_transparent_78%)]"
+        />
+      )}
       {!secretOpen && (
         <CoverAIChat
           theme={theme}

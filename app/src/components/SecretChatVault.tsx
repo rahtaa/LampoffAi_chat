@@ -138,6 +138,11 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const [firstOnlineEffectMsgId, setFirstOnlineEffectMsgId] = useState<string | null>(null);
   const [lampFlashKey, setLampFlashKey] = useState<number>(0);
   const [lampFlashing, setLampFlashing] = useState<boolean>(false);
+  const [glowTick, setGlowTick] = useState(0);
+  const nativeGlow = (window as unknown as { LampoffNative?: { glowAllowed?: () => boolean } }).LampoffNative;
+  const glowSupported = typeof nativeGlow?.glowAllowed === 'function';
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const glowAllowedNow = useMemo(() => (glowSupported ? Boolean(nativeGlow?.glowAllowed?.()) : false), [glowSupported, glowTick, showSettingsSheet]);
   const [lampNotice, setLampNotice] = useState<string | null>(null);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
@@ -518,6 +523,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           playLampOnEffect();
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate([35, 55, 35]);
+          }
+          if (!isVisibleRef.current && document.visibilityState === 'visible') {
+            // On the AI screen: the same warm glow over the whole app.
+            window.dispatchEvent(new Event('lp-lamp'));
           }
           if (isVisibleRef.current) {
             setLampFlashing(true);
@@ -2126,6 +2135,29 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   : '—'}
               </span>
             </div>
+
+            {glowSupported && (
+              <div className="flex items-center justify-between gap-3 border-t border-slate-800 pt-4 text-xs">
+                <div>
+                  <div className="font-semibold text-slate-200">Kapalıyken lamba ışığı</div>
+                  <p className="mt-1 leading-relaxed text-slate-400">
+                    Karşı taraf lambaya basınca uygulama kapalıyken de ekranda sarı ışık yanar.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const n = (window as unknown as { LampoffNative?: { glowAllowed?: () => boolean; requestGlow?: () => void; testGlow?: () => void } }).LampoffNative;
+                    if (n?.glowAllowed?.()) n.testGlow?.();
+                    else n?.requestGlow?.();
+                    window.setTimeout(() => setGlowTick((x) => x + 1), 1500);
+                  }}
+                  className="min-h-[40px] shrink-0 rounded-xl bg-slate-200 px-3 font-semibold text-slate-900 hover:bg-white"
+                >
+                  {glowAllowedNow ? 'Dene' : 'İzin ver'}
+                </button>
+              </div>
+            )}
 
             {/* Privacy Curtain Settings */}
             <div className="space-y-4 border-t border-slate-800 pt-4">
