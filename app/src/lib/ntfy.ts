@@ -150,6 +150,7 @@ export async function publishEncryptedMessage(
       );
       if (!response.ok) throw new Error(`HTTP_${response.status}`);
     } catch (err) {
+      console.warn('[lampoff] publish failed', base.url, describeNetworkError(err));
       throw new Error(`${serverLabel(base)}: ${describeNetworkError(err)}`);
     }
   });
@@ -361,6 +362,7 @@ function subscribeRelay(
     }
     ws = socket;
     socket.onopen = () => {
+      console.info('[lampoff] relay ws open', topicId);
       if (dead()) return;
       attempt = 0;
       setUp(true);
@@ -380,7 +382,8 @@ function subscribeRelay(
         // ignore
       }
     };
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
+      console.warn('[lampoff] relay ws close', topicId, ev.code, ev.reason);
       clearPing();
       if (ws === socket) ws = null;
       if (dead()) return;

@@ -1249,8 +1249,12 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     }
   };
 
-  const statusLabel =
-    transportStatus === 'connected'
+  // Unpaired is not a network failure: show a neutral dot, not red (users read red as
+  // "cannot connect" while the phone was simply waiting to be paired).
+  const awaitingPair = !credentials;
+  const statusLabel = awaitingPair
+    ? 'Eşleşme bekleniyor'
+    : transportStatus === 'connected'
       ? 'Bağlı'
       : transportStatus === 'connecting'
         ? 'Bağlanıyor'
@@ -1282,7 +1286,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
               <Lock className="h-4 w-4 text-teal-300/75" />
               <span
                 className={`absolute -right-1 -top-1 h-2 w-2 rounded-full ring-2 ring-[#111318] ${
-                  transportStatus === 'connected'
+                  awaitingPair
+                    ? 'bg-slate-500'
+                    : transportStatus === 'connected'
                     ? 'bg-emerald-400'
                     : transportStatus === 'connecting'
                       ? 'bg-amber-400'
