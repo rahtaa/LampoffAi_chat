@@ -28,6 +28,7 @@ import {
   SmilePlus,
   Trash2,
   Paperclip,
+  Pencil,
   Download,
   FileText,
   Video,
@@ -572,6 +573,28 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         return;
       }
 
+      // One message deleted or edited by the person who wrote it.
+      if ((decrypted.t === 'del' || decrypted.t === 'edit') && decrypted.targetId) {
+        const targetId = decrypted.targetId;
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.id !== targetId || m.senderId !== decrypted.s || m.deleted) return m;
+            if (decrypted.t === 'del') {
+              changed = true;
+              return { ...m, deleted: true, body: '', reactions: undefined };
+            }
+            if ((m.editedAt || 0) >= decrypted.ts || !decrypted.b) return m;
+            changed = true;
+            return { ...m, body: decrypted.b, editedAt: decrypted.ts };
+          });
+          if (!changed) return prev;
+          saveTopicMessages(creds.topicId, next);
+          return next;
+        });
+        return;
+      }
+
       // "Herkesten sil": the sender deleted their own messages up to ts.
       if (decrypted.t === 'wipe') {
         if (isSelf) return;
@@ -922,7 +945,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       const now = Date.now();
       const due = messagesRef.current
         .filter((m) => {
-          if (!m.isOwn || m.kind === 'pulse' || m.status === 'delivered') return false;
+          if (!m.isOwn || m.deleted || m.kind === 'pulse' || m.status === 'delivered') return false;
           if (m.expiresAt && now >= m.expiresAt) return false;
           if (m.ttl) return m.status === 'failed';
           if (now - m.timestamp > GIVE_UP_AFTER_MS) return false;
@@ -1033,6 +1056,82 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     }
     lampNoticeTimerRef.current = window.setTimeout(() => setLampNotice(null), 2200);
     await sendControlEvent(credentials, 'lamp', { lampOn: true });
+  };
+
+  // --- Delete / edit one message -------------------------------------------------
+  const [messageMenu, setMessageMenu] = useState<{ id: string; confirm: boolean } | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+
+  const publishControl = async (type: 'del' | 'edit', targetId: string, body = '') => {
+    if (!credentials) throw new Error('Bağlantı yok.');
+    const payload: DecryptedPayload = {
+      v: 1,
+      id: generateRandomId(),
+      t: type,
+      s: prefs.deviceId,
+      n: prefs.alias,
+      b: body,
+      ts: Date.now(),
+      targetId,
+    };
+    const envelope = await encryptPayload(credentials.aesKey, payload);
+    await publishEncryptedMessage(credentials.topicId, envelope);
+  };
+
+  const updateMessage = (id: string, patch: Partial<SecretMessageItem>) => {
+    if (!credentials) return;
+    setMessages((prev) => {
+      const next = prev.map((m) => (m.id === id ? { ...m, ...patch } : m));
+      saveTopicMessages(credentials.topicId, next);
+      return next;
+    });
+  };
+
+  const handleDeleteOne = async (msg: SecretMessageItem) => {
+    setMessageMenu(null);
+    if (editingId === msg.id) {
+      setEditingId(null);
+      setDraft('');
+    }
+    if (msg.isOwn) {
+      try {
+        await publishControl('del', msg.id);
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : 'Silinemedi, tekrar dene.');
+        return;
+      }
+    }
+    updateMessage(msg.id, { deleted: true, body: '', reactions: undefined });
+  };
+
+  const startEdit = (msg: SecretMessageItem) => {
+    setMessageMenu(null);
+    setEditingId(msg.id);
+    setDraft(msg.body);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setDraft('');
+  };
+
+  const handleSaveEdit = async () => {
+    const id = editingId;
+    const body = draft.trim();
+    if (!id || !body) return;
+    if (body.length > 900) {
+      setErrorBanner('Düzenlenen mesaj en fazla 900 karakter olabilir.');
+      return;
+    }
+    try {
+      await publishControl('edit', id, body);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Düzenlenemedi, tekrar dene.');
+      return;
+    }
+    updateMessage(id, { body, editedAt: Date.now() });
+    setEditingId(null);
+    setDraft('');
   };
 
   const handleSendReaction = async (messageId: string, emoji: string) => {
@@ -1282,7 +1381,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void handleSendSecretMessage();
+      if (editingId) void handleSaveEdit();
+      else void handleSendSecretMessage();
     }
   };
 
@@ -1423,7 +1523,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 disabled={!credentials}
                 aria-label="Görüntülü arama başlat"
                 title="Görüntülü görüşme"
-                className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] disabled:opacity-40"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] disabled:opacity-40"
               >
                 <Video className="h-4 w-4" />
               </button>
@@ -1438,7 +1538,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
               disabled={!credentials}
               aria-label={voiceCall.callState === 'idle' ? 'Gizli sesli arama başlat' : 'Görüşmeyi kapat'}
               title={voiceCall.callState === 'idle' ? 'Sesli görüşme' : 'Görüşmeyi bitir'}
-              className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors disabled:opacity-40 ${
+              className={`flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl border transition-colors disabled:opacity-40 ${
                 voiceCall.callState !== 'idle'
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                   : 'border-slate-700/70 bg-[#171A21] text-slate-300 hover:border-slate-600 hover:bg-[#1E222B]'
@@ -1455,7 +1555,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
               onClick={() => triggerPrivacyLock('manual')}
               aria-label="Gizlilik Perdesini Kilitle"
               title="Gizlilik perdesiyle kilitle"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B]"
+              className="hidden h-9 w-9 sm:flex sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B]"
             >
               <Shield className="h-4 w-4" />
             </button>
@@ -1464,9 +1564,31 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
               onClick={() => setShowSettingsSheet(true)}
               aria-label="Oda Ayarları"
               title="Cihaz ve gizlilik ayarları"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-400 transition-colors hover:border-slate-600 hover:text-slate-200"
+              className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-400 transition-colors hover:border-slate-600 hover:text-slate-200"
             >
               <SlidersHorizontal className="h-4 w-4" />
+            </button>
+            {activeTab === 'chat' && (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete((v) => !v)}
+                disabled={!credentials}
+                aria-label="Sohbeti sil"
+                title="Sohbeti sil"
+                className="hidden h-9 w-9 sm:flex sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-400 transition-colors hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-40"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+            {/* Exit top-right, far from the cover's bottom-left gear (3 taps to enter). */}
+            <button
+              type="button"
+              onClick={handlePanicHide}
+              title="Çıkış"
+              aria-label="Çıkış"
+              className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 transition-colors hover:bg-rose-500/20"
+            >
+              <LogOut className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -1762,7 +1884,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             </div>
 
             {confirmDelete && (
-              <div className="mb-3 rounded-xl border border-rose-500/30 bg-rose-950/20 p-3 text-xs text-slate-200">
+              <div data-no-hide="true" className="fixed inset-x-0 bottom-0 z-40 p-3 sm:p-4" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)' }}>
+              <div className="mx-auto max-w-3xl rounded-xl border border-rose-500/40 bg-[#1a1216] p-3 text-xs text-slate-200 shadow-2xl shadow-black/60">
                 <div className="mb-2 font-medium">Ne silinsin?</div>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -1792,6 +1915,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   Herkesten sil: senin yazdıkların iki tarafta da silinir, onunkiler kalır.
                   Silinenler tekrar bağlanınca geri gelmez.
                 </p>
+              </div>
               </div>
             )}
 
@@ -1889,6 +2013,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                         </div>
 
                         {(() => {
+                          if (msg.deleted) {
+                            return <div className="italic text-slate-500">Bu mesaj silindi</div>;
+                          }
                           const callLog = parseCallLog(msg.body);
                           if (callLog) {
                             const d = describeCallLog(callLog, msg.isOwn);
@@ -1904,7 +2031,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           return fileMeta ? (
                             <FileCard meta={fileMeta} onError={(m) => setErrorBanner(m)} />
                           ) : (
-                            <div className="whitespace-pre-wrap break-words">{msg.body}</div>
+                            <div className="whitespace-pre-wrap break-words">
+                              {msg.body}
+                              {msg.editedAt && <span className="ml-1.5 text-[10px] text-slate-500">(düzenlendi)</span>}
+                            </div>
                           );
                         })()}
                         {msg.isOwn && msg.status === 'failed' && msg.lastError && (
@@ -1917,17 +2047,61 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                               <span key={`${msg.id}-r-${idx}`}>{emoji}</span>
                             ))}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReactingMessageId((curr) => (curr === msg.id ? null : msg.id))
-                            }
-                            aria-label="Tepki ekle"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-slate-300"
-                          >
-                            <SmilePlus className="h-3.5 w-3.5" />
-                          </button>
+                          {!msg.deleted && (
+                          <div className="flex items-center gap-0.5">
+                            {msg.isOwn && !parseFileMessage(msg.body) && !parseCallLog(msg.body) && (
+                              <button
+                                type="button"
+                                onClick={() => startEdit(msg)}
+                                aria-label="Mesajı düzenle"
+                                title="Düzenle"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-slate-300"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setMessageMenu((m) => (m?.id === msg.id ? null : { id: msg.id, confirm: true }))}
+                              aria-label="Mesajı sil"
+                              title="Sil"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-rose-300"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReactingMessageId((curr) => (curr === msg.id ? null : msg.id))
+                              }
+                              aria-label="Tepki ekle"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-slate-300"
+                            >
+                              <SmilePlus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          )}
                         </div>
+
+                        {messageMenu?.id === msg.id && !msg.deleted && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2 text-xs">
+                            <span className="text-slate-400">{msg.isOwn ? 'Herkesten silinsin mi?' : 'Senden silinsin mi?'}</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteOne(msg)}
+                              className="min-h-[30px] rounded-lg bg-rose-500/80 px-3 font-semibold text-white hover:bg-rose-500"
+                            >
+                              Sil
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMessageMenu(null)}
+                              className="min-h-[30px] rounded-lg border border-slate-700 px-3 text-slate-300 hover:text-white"
+                            >
+                              Vazgeç
+                            </button>
+                          </div>
+                        )}
 
                         {reactingMessageId === msg.id && (
                           <div className="mt-2 flex items-center gap-1 border-t border-slate-800 pt-2">
@@ -1954,21 +2128,6 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         )}
       </main>
 
-      {/* Exit sits where the cover's gear is (bottom-left), just above it, so the thumb
-          that opened the room can leave it with one tap. */}
-      {activeTab !== 'chat' && (
-      <button
-        type="button"
-        onClick={handlePanicHide}
-        className="fixed left-4 z-30 flex h-11 w-11 items-center justify-center rounded-2xl border border-rose-500/40 bg-[#1a1216]/95 text-rose-300 shadow-lg shadow-black/40 backdrop-blur-md transition-colors hover:bg-rose-500/20"
-        style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 76px)' }}
-        title="Çıkış"
-        aria-label="Çıkış"
-      >
-        <LogOut className="h-5 w-5" />
-      </button>
-      )}
-
       {/* Bottom Calm Composer with Self-Destruct & AI Switch */}
       {activeTab === 'chat' && (
         <footer className="pb-safe shrink-0 border-t border-slate-800/80 bg-[#111318]/95 px-4 pt-2.5 backdrop-blur-md sm:px-6">
@@ -1976,16 +2135,6 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             {/* Ephemeral Timer Selector */}
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-              {/* Exit: directly above the bottom-left button, where the cover's gear is. */}
-              <button
-                type="button"
-                onClick={handlePanicHide}
-                className="flex h-10 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 transition-colors hover:bg-rose-500/20"
-                title="Çıkış"
-                aria-label="Çıkış"
-              >
-                <LogOut className="h-5 w-5" />
-              </button>
               <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#171A21] p-1">
                 <button
                   type="button"
@@ -2039,16 +2188,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 <span className="tabular-nums">%{Math.round(uploadState.progress * 100)}</span>
               </div>
             )}
+            {editingId && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-950/30 px-3 py-1.5 text-xs text-sky-200">
+                <span className="flex items-center gap-1.5">
+                  <Pencil className="h-3.5 w-3.5" /> Mesaj düzenleniyor
+                </span>
+                <button type="button" onClick={cancelEdit} className="font-medium text-slate-300 hover:text-white">
+                  Vazgeç
+                </button>
+              </div>
+            )}
             <div className="flex items-end gap-2">
-              <button
-                type="button"
-                onClick={handlePanicHide}
-                title="AI kısmına geç"
-                aria-label="AI kısmına geç"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] hover:text-slate-100"
-              >
-                <EyeOff className="h-5 w-5" />
-              </button>
 
               <div className="flex flex-1 items-end gap-2 rounded-xl border border-slate-800 bg-[#171A21] px-2 py-1.5 transition-colors focus-within:border-slate-600 focus-within:bg-[#1B1F27]">
                 <input
@@ -2081,7 +2231,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 />
                 <button
                   type="button"
-                  onClick={() => void handleSendSecretMessage()}
+                  onClick={() => (editingId ? void handleSaveEdit() : void handleSendSecretMessage())}
                   disabled={!draft.trim() || isSending || !credentials}
                   aria-label="Mesaj gönder"
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35"
@@ -2089,6 +2239,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   <ArrowUp className="h-4 w-4" />
                 </button>
               </div>
+              {/* Right side on purpose: the cover's 3-tap gear is bottom-left, so leaving the
+                  room never lands an extra tap on it. */}
+              <button
+                type="button"
+                onClick={handlePanicHide}
+                title="AI kısmına geç"
+                aria-label="AI kısmına geç"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] hover:text-slate-100"
+              >
+                <EyeOff className="h-5 w-5" />
+              </button>
             </div>
           </div>
         </footer>
@@ -2162,6 +2323,19 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   <p className="mt-1 leading-relaxed text-slate-400">
                     Karşı taraf lambaya basınca uygulama kapalıyken de ekranda sarı ışık yanar.
                   </p>
+                  {!glowAllowedNow && (
+                    <p className="mt-1 leading-relaxed text-amber-200/80">
+                      Anahtar gri ve açılmıyorsa: Uygulama bilgileri sayfasında sağ üstteki ⋮ menüsünden
+                      "Kısıtlanmış ayarlara izin ver"i seç, sonra tekrar "İzin ver"e bas.{' '}
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => (window as unknown as { LampoffNative?: { openAppSettings?: () => void } }).LampoffNative?.openAppSettings?.()}
+                      >
+                        Uygulama bilgilerini aç
+                      </button>
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"

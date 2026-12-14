@@ -22,6 +22,8 @@ export interface SecretMessageItem {
   ttl?: number; // seconds
   expiresAt?: number; // unix ms
   reactions?: Record<string, string>; // senderId -> emoji
+  deleted?: boolean; // shown as "Bu mesaj silindi"
+  editedAt?: number; // unix ms of the last edit
 }
 
 export interface PrivacyCurtainConfig {

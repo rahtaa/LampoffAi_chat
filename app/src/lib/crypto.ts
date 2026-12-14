@@ -12,7 +12,9 @@ export type PayloadType =
   | 'call-ice'
   | 'call-hangup'
   | 'call-reject'
-  | 'call-hold';
+  | 'call-hold'
+  | 'del'
+  | 'edit';
 
 export interface DecryptedPayload {
   v: 1;

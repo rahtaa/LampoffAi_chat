@@ -61,8 +61,8 @@ export class Oda extends DurableObject {
     for (const k of kayitlar) {
       if (k.pid === gonderen) continue;
       const anahtar = `${k.pid}:${ipucu}`;
-      // mesajlarda en çok 45 saniyede bir bildirim (art arda yağmasın)
-      if (ipucu === 'm' && simdi - (this.sonBildirim.get(anahtar) || 0) < 45000) continue;
+      // mesajlarda en çok 30 saniyede bir bildirim (art arda yağmasın)
+      if (ipucu === 'm' && simdi - (this.sonBildirim.get(anahtar) || 0) < 30000) continue;
       this.sonBildirim.set(anahtar, simdi);
       this.ctx.waitUntil(apnsGonder(this.env, k.token, ipucu).then((durum) => {
         if (durum === 410 || durum === 400) this.sql.exec('DELETE FROM p WHERE pid = ?', k.pid);
@@ -186,11 +186,12 @@ export class Oda extends DurableObject {
 // APNS_KEY_ID, APNS_TEAM_ID. İsteğe bağlı: APNS_TOPIC (paket kimliği), APNS_SANDBOX=1 (Xcode'dan
 // doğrudan kurulan geliştirme sürümü için). Bildirimde mesaj, isim ya da şifreli içerik olmaz.
 const IPUCLARI = [
-  'Sana özel yeni bir öneri hazır.',
-  'Günün ipucu seni bekliyor.',
-  'Yarım kalan sohbetine devam etmek ister misin?',
-  'Sorduğun konuyla ilgili yeni bir fikrim var.',
-  'Kısa bir hatırlatma: bugünkü önerine göz at.',
+  'Kodun hazır ✓ main.py başarıyla oluşturuldu.',
+  'Yanıtın hazır, göz atmak ister misin?',
+  'İstediğin özet hazır.',
+  'Çeviri tamamlandı ✓',
+  'Kod incelemen tamamlandı: 2 öneri var.',
+  'Tarif önerin hazır.',
 ];
 let apnsJwt = { deger: '', zaman: 0 };
 

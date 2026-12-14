@@ -15,11 +15,12 @@ function bridge(): LampoffNativeBridge | null {
 }
 
 const COVER_TEXTS = [
-  'Sana özel yeni bir öneri hazır.',
-  'Günün ipucu seni bekliyor.',
-  'Yarım kalan sohbetine devam etmek ister misin?',
-  'Sorduğun konuyla ilgili yeni bir fikrim var.',
-  'Kısa bir hatırlatma: bugünkü önerine göz at.',
+  'Kodun hazır ✓ main.py başarıyla oluşturuldu.',
+  'Yanıtın hazır, göz atmak ister misin?',
+  'İstediğin özet hazır.',
+  'Çeviri tamamlandı ✓',
+  'Kod incelemen tamamlandı: 2 öneri var.',
+  'Tarif önerin hazır.',
 ];
 
 let lastNotifyAt = 0;
