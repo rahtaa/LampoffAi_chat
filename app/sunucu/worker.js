@@ -253,8 +253,14 @@ async function aiSohbet(req, env) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return json({ error: 'Geçerli bir mesaj listesi gönderin.' }, 400);
   }
-  if (!env.GEMINI_API_KEY) {
+  // Yapıştırırken gelen boşluk / satır sonu / tırnak anahtarı bozmasın.
+  const anahtar = String(env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
+  if (!anahtar) {
     return json({ error: 'Yapay zeka servisi şu anda yapılandırılmamış.' }, 503);
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(anahtar)) {
+    // Anahtarın kendisi asla yazılmaz, sadece biçimi.
+    console.log(`gemini anahtar biçimi bozuk: uzunluk ${anahtar.length}, izin dışı karakter var`);
   }
   const contents = messages.slice(-20).map((m) => ({
     role: m.role === 'assistant' ? 'model' : 'user',
@@ -272,7 +278,7 @@ async function aiSohbet(req, env) {
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': anahtar },
           signal: AbortSignal.timeout(20000),
           body: JSON.stringify({
             contents,
@@ -281,16 +287,19 @@ async function aiSohbet(req, env) {
           }),
         }
       );
-    } catch {
+    } catch (e) {
       sonHata = 'Yapay zeka zaman aşımı.';
       sonDurum = 504;
+      console.log(`gemini ${model}: istek gitmedi: ${String(e?.message || e).slice(0, 160)}`);
       continue;
     }
-    const data = await r.json().catch(() => ({}));
+    const metin = await r.text().catch(() => '');
+    let data = {};
+    try { data = JSON.parse(metin); } catch { /* JSON değil */ }
     if (!r.ok) {
       sonHata = data?.error?.message || `Yapay zeka hatası (${r.status}).`;
       sonDurum = r.status;
-      console.log(`gemini ${model}: ${r.status} ${sonHata.slice(0, 160)}`);
+      console.log(`gemini ${model}: ${r.status} ${sonHata.slice(0, 160)} | yanıt: ${(r.headers.get('content-type') || '?')} ${metin.replace(/\s+/g, ' ').slice(0, 200)}`);
       if (r.status === 400 || r.status === 401 || r.status === 403) break; // anahtar sorunu: diğer modeller de olmaz
       continue;
     }
