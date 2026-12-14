@@ -1,0 +1,59 @@
+# LampOff AI — devam notu (14 Ara 2026)
+
+Kaynak: `lampoff-ai-dec-13-...zip` (AI Studio çıktısı) `app/` klasörüne açıldı ve geliştirildi. Bundan sonra `app/` esas alınmalı.
+
+## Yapılanlar
+- **iPhone uygulaması (Capacitor 8, `app/ios`)**: bundle `com.gulcebi.lampoffai`, takım `57BWSJ7692`. Kamera/mikrofon izin metinleri eklendi.
+- **Ekran sabitleme**: html/body sabit, zoom kapalı, girişler 16px, yalnız içerik alanı kayar. Klavye `@capacitor/keyboard` (resize none) + `src/lib/nativeKeyboard.ts` ile.
+- **Gizli giriş**: Ayarlar dişlisine 1 sn aralıklarla 3 basış (`CoverAIChat.tsx`). Çift dokunuşla gizleme kaldırıldı (yanlışlıkla çıkıyordu); üst çubukta kırmızı Çıkış (LogOut) simgesi tek basışta çıkar.
+- **Bağlantı döngüsü hatası düzeltildi** (`SecretChatVault.tsx`): effect her çizimde yeniden kuruluyordu; ref'lerle tek bağlantı.
+- **Kendi sunucu**: `app/sunucu` → Cloudflare Worker `lampoff-sohbet` + Durable Object `Oda` (SQLite, 7 gün saklama, WebSocket + POST/GET, `/api/chat` Gemini, `/turn`).
+  Yayında: **https://lampoff-sohbet.lampoffsohbet.workers.dev** (Melis'in Cloudflare hesabı). lampofflighting.com'a hiçbir şey eklenmeyecek (kullanıcı kararı).
+- **İstemci aktarımı** (`src/lib/ntfy.ts`, `src/lib/config.ts`): `VITE_RELAY_URL` (`app/.env.production`) varsa hem kendi sunucuya hem ntfy.sh'e yazar, ikisinden de dinler, zarf id ile tekrarı eler. Böylece eski (ntfy) sürümlerle de haberleşir.
+- Arayüzdeki "ntfy.sh" yazıları kaldırıldı; kilit simgesinde bağlantı noktası (yeşil/sarı/kırmızı).
+- Google Fonts kaldırıldı, fontlar pakete gömüldü (`@fontsource`), açılıştaki boş ekran gitti. Native'de service worker kapalı.
+
+## Derleme / kurulum (Mac)
+```
+cd app
+npm install --legacy-peer-deps
+npm run build && npx cap sync ios
+cd ios/App
+xcodebuild -project App.xcodeproj -scheme App -destination 'generic/platform=iOS' -derivedDataPath build DEVELOPMENT_TEAM=57BWSJ7692 -allowProvisioningUpdates build
+xcrun devicectl device install app --device 00008101-001121D12280801E build/Build/Products/Debug-iphoneos/App.app
+```
+Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis hesabıyla yapılı).
+
+## Kalanlar
+1. **Son değişiklikler telefona kurulmadı**: 3 basış, Çıkış simgesi, çift yollu aktarım, font düzeltmesi. Yukarıdaki komutlarla kurulmalı.
+2. **3 basış simülatörde doğrulanamadı** (araç dokunuşları 1 sn'den yavaş). Tarayıcıda/telefonda elle denenmeli.
+3. **Telefondan karşı tarafa bağlanamama**: Muhtemel sebep karşı tarafın eski (ntfy) sürümü kullanması. Çift yollu aktarım bunu çözmeli, gerçek cihazda uçtan uca denenmeli. Kanal türü (Otomatik/QR/ECDH) iki tarafta aynı olmalı.
+4. **"Eski adres"**: Kullanıcı uygulamada eski adres gördüğünü söyledi. ntfy yazıları kaldırıldı; başka bir yer kaldıysa bakılmalı.
+5. **Mac'e kurulum** (/Applications, Mac Catalyst ya da Electron), **Windows exe** ve **Android APK** (`npx cap add android`) istendi, yapılmadı.
+6. **Anahtarlar**: `npx wrangler secret put GEMINI_API_KEY` (AI sohbeti için, kullanıcı alacak). Mobil ağda arama için Cloudflare TURN anahtarı (`TURN_KEY_ID`, `TURN_KEY_API_TOKEN`). Uygulama kapalıyken bildirim için APNs anahtarı. Hiçbiri henüz yok.
+7. **Güvenlik notu**: "Otomatik Ortak Kanal" anahtarı koda gömülü, gerçekten gizli değil. QR/ECDH önerilmeli.
+
+## Mimari (kısa)
+- **Kapak**: `CoverAIChat.tsx` sıradan bir AI sohbeti gösterir. İstek `${VITE_RELAY_URL}/api/chat`'e gider; Worker Gemini'yi `GEMINI_API_KEY` ile çağırır (model `GEMINI_MODEL` değişkeni, şu an `gemini-4-hydrogen`).
+- **Gizli sohbet**: `SecretChatVault.tsx` (sekme: Sohbet / QR-Kanal `ChannelConnectTab.tsx` / Cihazlar `PlatformGuideTab.tsx`). Şifreleme `src/lib/crypto.ts`: AES-256-GCM. Kanal türleri:
+  - `direct`: koda gömülü ortak sır (varsayılan, gizli değil)
+  - `aes-qr`: QR ile rastgele konu + anahtar
+  - `ecdh`: P-256 ECDH + HKDF (en güvenlisi)
+  - `manual`: parola + PBKDF2
+  Konu adı (`lo-xxxx`) anahtardan türetilir. Sunucu yalnız `{v,id,iv,ct}` zarfını görür.
+- **Aktarım** `src/lib/ntfy.ts`: `publishEncryptedMessage`, `fetchRecentEncryptedMessages`, `subscribeEncryptedStream`. Kendi sunucu için WebSocket `wss://…/t/<konu>/ws?since=<ms>`, yayın `POST /t/<konu>`, geçmiş `GET /t/<konu>?since=<ms>` (JSON satırları `{id,time,message}`). Son görülen zaman localStorage `lampoff_relay_seen_<konu>`.
+- **Sesli arama** `src/hooks/useSecretVoiceCall.ts`: WebRTC; sinyal mesajları aynı şifreli kanaldan, ICE listesi `GET /turn` (TURN anahtarı yoksa yalnız STUN).
+- **Worker** `app/sunucu/worker.js`: konu başına bir Durable Object (`idFromName(konu)`). Mesajlar SQLite tablosu `m(seq, zid UNIQUE, t, body)` içinde, en çok 2000 mesaj / 7 gün. CORS `*`. Konu adı regex `[A-Za-z0-9_-]{4,64}`.
+
+## Hesaplar ve ortam
+- Cloudflare: hesap Melis'in (account id `4c35798acad15358a23f03bd38029e63`), workers.dev alt adı `lampoffsohbet` (kullanıcı onayıyla açıldı). Mac'te `wrangler login` yapılı.
+- Apple: geliştirici ekibi `57BWSJ7692`. Kullanıcının telefonu iPhone 12 Pro (UDID `00008101-001121D12280801E`), kablosuz `devicectl` ile kurulur.
+- Mac'te test simülatörleri: iPhone 17, 18 Pro Max ve "LampOff 16e" (390 pt, telefonla aynı genişlik, `EBA152C1-8C13-4D62-8237-FB71374D2F5E`).
+- Mac diski 14 Ara'da doldu, temizlendi (43 GB boş). Büyük derlemelerden önce `df -h` ile kontrol edin.
+
+## Kullanıcı istekleri ve kararları
+- Türkçe konuşulur. Kullanıcı gereksiz onay sorulmasından rahatsız olur.
+- lampofflighting.com'a hiçbir şey eklenmeyecek, bu uygulama ayrı kalacak.
+- Gizli girişe 3 hızlı basışla girilecek, çıkış üstte tek basışla olacak, fazladan basışlar çıkarmayacak.
+- Arayüz telefonda sabit, "native" hissinde olmalı.
+- Mac (/Applications), Windows exe ve Android APK istendi.
