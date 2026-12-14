@@ -258,7 +258,7 @@ async function aiSohbet(req, env) {
   if (!anahtar) {
     return json({ error: 'Yapay zeka servisi şu anda yapılandırılmamış.' }, 503);
   }
-  if (!/^[A-Za-z0-9_-]+$/.test(anahtar)) {
+  if (!/^[A-Za-z0-9_.-]+$/.test(anahtar)) {
     // Anahtarın kendisi asla yazılmaz, sadece biçimi.
     console.log(`gemini anahtar biçimi bozuk: uzunluk ${anahtar.length}, izin dışı karakter var`);
   }
