@@ -244,19 +244,23 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
         return;
       }
 
-      const ask = () =>
+      // Never wait forever: a stalled connection (sleep, network switch) used to leave
+      // "Yanıt hazırlanıyor..." on screen for good.
+      const startedAt = Date.now();
+      const ask = (ms: number) =>
         fetch(`${API_BASE}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(ms),
           body: JSON.stringify({
-            messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+            messages: nextHistory.slice(-20).map((m) => ({ role: m.role, content: m.content })),
           }),
         });
-      let res = await ask();
-      if (res.status === 429 || res.status >= 500) {
+      let res = await ask(45000);
+      if ((res.status === 429 || res.status >= 500) && Date.now() - startedAt < 30000) {
         // busy for a moment: one more try before the offline answer
         await new Promise((r) => setTimeout(r, 1200));
-        res = await ask();
+        res = await ask(30000);
       }
 
       const contentType = res.headers.get('content-type') || '';
