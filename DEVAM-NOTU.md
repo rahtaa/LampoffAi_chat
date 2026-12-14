@@ -13,6 +13,18 @@ Kaynak: `lampoff-ai-dec-13-...zip` (AI Studio çıktısı) `app/` klasörüne a�
 - Arayüzdeki "ntfy.sh" yazıları kaldırıldı; kilit simgesinde bağlantı noktası (yeşil/sarı/kırmızı).
 - Google Fonts kaldırıldı, fontlar pakete gömüldü (`@fontsource`), açılıştaki boş ekran gitti. Native'de service worker kapalı.
 
+## 14 Ara: bağlantı incelemesi (buluttan)
+- **Worker yerelde test edildi** (`wrangler dev`): sağlık, CORS ön kontrolü (`Origin: capacitor://localhost` ve `ionic://localhost` → `Access-Control-Allow-Origin: *`), POST, geçmiş GET, WebSocket (iki istemci, ping/pong, canlı yayın) hepsi çalışıyor. Canlı adres bulut ağından engelli olduğu için oradan denenemedi; Mac'ten `curl https://lampoff-sohbet.lampoffsohbet.workers.dev/saglik` ile denenmeli.
+- **Uygulama uçtan uca test edildi**: üretim derlemesi iki ayrı tarayıcı oturumunda (390 px), ntfy.sh tamamen kapalıyken bile mesaj yalnız kendi sunucu üzerinden karşıya ulaştı. Yani ntfy'ye çift yazma bağlantıyı bozmuyor; biri çalışırsa yeter.
+- iOS'ta engel olabilecekler kontrol edildi: CSP yok, ATS sorun değil (yalnız https/wss), WebSocket adresi `wss://…/t/<konu>/ws` doğru, `.env.production` derlemeye giriyor (dist'te adres var). Kanal (crypto.ts/storage.ts) AI Studio sürümüyle birebir aynı, eski sürümle aynı konuya düşer.
+- **Eklendi**: Oda Ayarları → **Bağlantı** bölümü: "Kanal kodu" (iki cihazda aynı olmalı; değilse farklı kanaldalar), Ana sunucu ve Yedek yol durumu, "Test et" düğmesi (`/saglik` ve `ntfy.sh/v1/health`). Worker'da `Upgrade` başlığı büyük/küçük harf duyarsız yapıldı (yeniden `wrangler deploy` gerekir).
+- **Telefonda bakılacaklar (Mac açılınca)**:
+  1. Bu sürümü kur, iki cihazda da Oda Ayarları → Bağlantı → kanal kodlarını karşılaştır. Farklıysa: iki tarafta aynı kanal türü (Otomatik / aynı QR / ECDH eşleşmesi) seçilmeli.
+  2. Mobil veride "Ana sunucu: Ulaşılamıyor" çıkarsa operatör `workers.dev`'i engelliyor olabilir; çözüm Worker'a kendi alan adı (lampofflighting.com DEĞİL, ayrı bir alan) bağlamak.
+  3. `ios/App/App/capacitor.config.json` içinde `server.url` olmamalı (varsa uygulama Mac'teki geliştirme sunucusuna bağlanır, Mac kapalıyken çalışmaz).
+  4. Karşı taraf ne kullanıyor? AI Studio'daki eski web sürümüyse yalnız ntfy.sh'den haberleşir; bizimki ntfy'ye de yazdığı için yine buluşmalı, Yedek yol "Bağlı" olmalı.
+  5. **Sesli arama** mobil veride TURN olmadan çoğu zaman bağlanmaz (operatör NAT'ı). Cloudflare TURN anahtarı (`TURN_KEY_ID`, `TURN_KEY_API_TOKEN`) eklenmeli.
+
 ## Derleme / kurulum (Mac)
 ```
 cd app
@@ -27,7 +39,7 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 ## Kalanlar
 1. **Son değişiklikler telefona kurulmadı**: 3 basış, Çıkış simgesi, çift yollu aktarım, font düzeltmesi. Yukarıdaki komutlarla kurulmalı.
 2. **3 basış simülatörde doğrulanamadı** (araç dokunuşları 1 sn'den yavaş). Tarayıcıda/telefonda elle denenmeli.
-3. **Telefondan karşı tarafa bağlanamama**: Muhtemel sebep karşı tarafın eski (ntfy) sürümü kullanması. Çift yollu aktarım bunu çözmeli, gerçek cihazda uçtan uca denenmeli. Kanal türü (Otomatik/QR/ECDH) iki tarafta aynı olmalı.
+3. **Telefondan karşı tarafa bağlanamama** (14 Ara bulut incelemesi, aşağıda ayrıntı). Kod tarafında bağlantıyı bozan bir hata bulunmadı; uçtan uca test geçti. Yeni "Bağlantı" bölümüyle telefonda sebep görülecek. Telefona kurulum Mac açılınca yapılacak.
 4. **"Eski adres"**: Kullanıcı uygulamada eski adres gördüğünü söyledi. ntfy yazıları kaldırıldı; başka bir yer kaldıysa bakılmalı.
 5. **Mac'e kurulum** (/Applications, Mac Catalyst ya da Electron), **Windows exe** ve **Android APK** (`npx cap add android`) istendi, yapılmadı.
 6. **Anahtarlar**: `npx wrangler secret put GEMINI_API_KEY` (AI sohbeti için, kullanıcı alacak). Mobil ağda arama için Cloudflare TURN anahtarı (`TURN_KEY_ID`, `TURN_KEY_API_TOKEN`). Uygulama kapalıyken bildirim için APNs anahtarı. Hiçbiri henüz yok.

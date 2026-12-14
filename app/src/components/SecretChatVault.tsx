@@ -2059,6 +2059,16 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
               </div>
             </div>
 
+            {/* Same channel on both devices? This code must match on both phones. */}
+            <div className="flex items-center justify-between gap-3 border-t border-slate-800 pt-4 text-xs">
+              <span className="text-slate-400">Kanal kodu (iki cihazda aynı olmalı)</span>
+              <span className="font-mono text-slate-100">
+                {credentials
+                  ? credentials.topicId.replace(/^lo-/, '').slice(0, 6).toUpperCase().replace(/(...)(...)/, '$1-$2')
+                  : '—'}
+              </span>
+            </div>
+
             {/* Privacy Curtain Settings */}
             <div className="space-y-4 border-t border-slate-800 pt-4">
               <div className="flex items-start justify-between gap-4">
