@@ -628,7 +628,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         decrypted.t === 'call-answer' ||
         decrypted.t === 'call-ice' ||
         decrypted.t === 'call-hangup' ||
-        decrypted.t === 'call-reject'
+        decrypted.t === 'call-reject' ||
+        decrypted.t === 'call-hold'
       ) {
         if (!isHistoricalSync) {
           void voiceCall.handleCallSignal({
@@ -1453,7 +1454,11 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       ? 'Aranıyor...'
                       : voiceCall.callState === 'connecting'
                         ? 'DTLS-SRTP ses tüneli kuruluyor...'
-                        : `${voiceCall.peerAlias} ile görüşme`}
+                        : voiceCall.onHold
+                          ? 'Görüşme beklemede (telefon meşgul)'
+                          : voiceCall.peerOnHold
+                            ? `${voiceCall.peerAlias} beklemede, bağlantı açık`
+                            : `${voiceCall.peerAlias} ile görüşme`}
                 </div>
                 <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
                   <span>Uçtan uca DTLS-SRTP · Kayıt tutulmaz</span>
@@ -1524,6 +1529,19 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       </>
                     )}
                   </button>
+                  {voiceCall.callState === 'connected' &&
+                    !(voiceCall.localStream && voiceCall.localStream.getVideoTracks().length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => void voiceCall.enableVideo()}
+                        aria-label="Görüntülüye geç"
+                        title="Görüntülüye geç"
+                        className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-700 bg-[#171A21] px-3 text-xs font-medium text-slate-200 hover:border-slate-600"
+                      >
+                        <Video className="h-3.5 w-3.5" />
+                        <span className="hidden min-[400px]:inline">Görüntülü</span>
+                      </button>
+                    )}
                   {voiceCall.isVideo && voiceCall.localStream && voiceCall.localStream.getVideoTracks().length > 0 && (
                     <>
                       <button
@@ -1629,9 +1647,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         {activeTab === 'guide' && <PlatformGuideTab />}
 
         {activeTab === 'chat' && (
-          <div className="mx-auto flex h-full w-full max-w-3xl flex-col px-4 py-4 sm:px-6">
-            {/* Compact Status & Presence Strip */}
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3 text-xs text-slate-400">
+          <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-4 sm:px-6">
+            {/* Compact Status & Presence Strip: stays at the top while the messages scroll */}
+            <div className="sticky -top-4 z-10 -mx-4 -mt-4 mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#111318]/95 px-4 pb-3 pt-4 text-xs text-slate-400 backdrop-blur-md sm:-mx-6 sm:px-6">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"

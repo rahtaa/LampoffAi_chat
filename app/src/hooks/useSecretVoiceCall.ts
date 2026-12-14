@@ -60,6 +60,8 @@ export function useSecretVoiceCall({
   const [callState, setCallState] = useState<VoiceCallState>('idle');
   const [peerAlias, setPeerAlias] = useState<string>('Arkadaş');
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const isMutedRef = useRef<boolean>(false);
+  isMutedRef.current = isMuted;
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [incomingOffer, setIncomingOffer] = useState<IncomingCallOffer | null>(null);
   const [isVideo, setIsVideo] = useState<boolean>(false);
@@ -67,6 +69,12 @@ export function useSecretVoiceCall({
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const facingRef = useRef<'user' | 'environment'>('user');
+  const [onHold, setOnHold] = useState<boolean>(false); // our audio taken by a phone call
+  const [peerOnHold, setPeerOnHold] = useState<boolean>(false);
+  const isCallerRef = useRef<boolean>(false);
+  const renegotiatingRef = useRef<boolean>(false);
+  const iceRestartedRef = useRef<boolean>(false);
+  const disconnectTimerRef = useRef<number | null>(null);
   const cameraHeldRef = useRef<boolean>(false);
 
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -106,7 +114,7 @@ export function useSecretVoiceCall({
   const sendEncryptedSignal = useCallback(
     async (
       creds: SessionCredentials,
-      type: 'call-offer' | 'call-answer' | 'call-ice' | 'call-hangup' | 'call-reject',
+      type: 'call-offer' | 'call-answer' | 'call-ice' | 'call-hangup' | 'call-reject' | 'call-hold',
       callId: string,
       body: string
     ) => {
@@ -164,10 +172,18 @@ export function useSecretVoiceCall({
 
     activeCallIdRef.current = null;
     cameraHeldRef.current = false;
+    renegotiatingRef.current = false;
+    iceRestartedRef.current = false;
+    if (disconnectTimerRef.current !== null) {
+      window.clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+    }
     if (mountedRef.current) {
       setIsMuted(false);
       setIsVideo(false);
       setCameraOff(false);
+      setOnHold(false);
+      setPeerOnHold(false);
       setLocalStream(null);
       setRemoteStream(null);
       setIncomingOffer(null);
@@ -207,7 +223,10 @@ export function useSecretVoiceCall({
 
       pc.ontrack = (event) => {
         const stream = event.streams[0] || new MediaStream([event.track]);
-        if (mountedRef.current) setRemoteStream(new MediaStream(stream.getTracks()));
+        if (mountedRef.current) {
+          setRemoteStream(new MediaStream(stream.getTracks()));
+          if (event.track.kind === 'video') setIsVideo(true);
+        }
         if (remoteAudioRef.current && stream) {
           remoteAudioRef.current.srcObject = stream;
           void remoteAudioRef.current.play().catch(() => {});
@@ -219,13 +238,36 @@ export function useSecretVoiceCall({
         const conn = pc.connectionState;
         const ice = pc.iceConnectionState;
 
+        const clearGrace = () => {
+          if (disconnectTimerRef.current !== null) {
+            window.clearTimeout(disconnectTimerRef.current);
+            disconnectTimerRef.current = null;
+          }
+        };
         if (conn === 'connected' || ice === 'connected' || ice === 'completed') {
+          clearGrace();
+          iceRestartedRef.current = false;
           setCallState('connected');
-        } else if (conn === 'failed' || ice === 'failed') {
-          onError('Sesli P2P bağlantısı kurulamadı (ağ/NAT kısıtı).');
+        } else if (conn === 'closed') {
           cleanupMediaAndPeer();
-        } else if (conn === 'disconnected' || conn === 'closed') {
-          cleanupMediaAndPeer();
+        } else if (conn === 'failed' || ice === 'failed' || conn === 'disconnected' || ice === 'disconnected') {
+          // A phone call, network switch (Wi-Fi <-> mobile) or a short drop. Do not hang up:
+          // try an ICE restart (caller side) and give it time to come back.
+          if (callStateRef.current === 'connected' && isCallerRef.current && !iceRestartedRef.current && (conn === 'failed' || ice === 'failed')) {
+            iceRestartedRef.current = true;
+            void restartIceRef.current?.();
+          }
+          if (disconnectTimerRef.current === null) {
+            disconnectTimerRef.current = window.setTimeout(() => {
+              disconnectTimerRef.current = null;
+              if (activeCallIdRef.current !== callId) return;
+              const c = pc.connectionState;
+              if (c !== 'connected') {
+                onError('Görüşme bağlantısı koptu.');
+                cleanupMediaAndPeer();
+              }
+            }, callStateRef.current === 'connected' ? 90000 : 30000);
+          }
         }
       };
 
@@ -271,6 +313,7 @@ export function useSecretVoiceCall({
 
     const callId = generateRandomId();
     activeCallIdRef.current = callId;
+    isCallerRef.current = true;
     setPeerAlias('Karşı taraf');
     setCallState('calling');
 
@@ -311,6 +354,7 @@ export function useSecretVoiceCall({
     const { callId, sdp, peerAlias: caller, video } = incomingOffer;
 
     activeCallIdRef.current = callId;
+    isCallerRef.current = false;
     setPeerAlias(caller);
     setIncomingOffer(null);
     setCallState('connecting');
@@ -404,6 +448,116 @@ export function useSecretVoiceCall({
     });
   }, []);
 
+  const restartIceRef = useRef<(() => Promise<void>) | null>(null);
+
+  /** Sends a new offer inside the running call (video added, ICE restart). */
+  const renegotiate = useCallback(
+    async (iceRestart = false) => {
+      const pc = pcRef.current;
+      const callId = activeCallIdRef.current;
+      if (!pc || !callId || !credentials) return;
+      renegotiatingRef.current = true;
+      const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+      await pc.setLocalDescription(offer);
+      await sendEncryptedSignal(credentials, 'call-offer', callId, offer.sdp || '');
+    },
+    [credentials, sendEncryptedSignal]
+  );
+  restartIceRef.current = () => renegotiate(true).catch(() => {});
+
+  /** Voice call -> video call (WhatsApp style): turn our camera on inside the call. */
+  const enableVideo = useCallback(async () => {
+    const pc = pcRef.current;
+    const stream = localStreamRef.current;
+    if (!pc || !stream || callStateRef.current !== 'connected') return;
+    if (stream.getVideoTracks().length > 0) return;
+    let track: MediaStreamTrack;
+    try {
+      facingRef.current = 'user';
+      const cam = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(), audio: false });
+      track = cam.getVideoTracks()[0];
+    } catch {
+      onError('Kamera açılamadı.');
+      return;
+    }
+    stream.addTrack(track);
+    // Reuse an existing video slot (e.g. we answered a video call with voice only).
+    const slot = pc
+      .getTransceivers()
+      .find((t) => t.receiver.track?.kind === 'video' && !t.sender.track && t.currentDirection !== 'stopped');
+    if (slot) {
+      await slot.sender.replaceTrack(track);
+      slot.direction = 'sendrecv';
+    } else {
+      pc.addTrack(track, stream);
+    }
+    setLocalStream(new MediaStream(stream.getTracks()));
+    setIsVideo(true);
+    setCameraOff(false);
+    try {
+      await renegotiate(false);
+    } catch {
+      onError('Görüntülüye geçilemedi.');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onError, renegotiate]);
+
+  // Phone call / Siri / another app takes the microphone: keep the connection, tell the
+  // other side we are on hold, and get the microphone back when it is free again.
+  useEffect(() => {
+    if (callState !== 'connected' || !localStream || !credentials) return;
+    const audio = localStream.getAudioTracks()[0];
+    if (!audio) return;
+    const creds = credentials;
+    const callId = activeCallIdRef.current;
+    const sendHold = (on: boolean) => {
+      setOnHold(on);
+      if (callId) void sendEncryptedSignal(creds, 'call-hold', callId, on ? 'on' : 'off').catch(() => {});
+    };
+    const reacquire = async () => {
+      const stream = localStreamRef.current;
+      const pc = pcRef.current;
+      const old = stream?.getAudioTracks()[0];
+      if (!stream || !pc || !old || old.readyState !== 'ended') return;
+      try {
+        const fresh = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false,
+        });
+        const t = fresh.getAudioTracks()[0];
+        t.enabled = !isMutedRef.current;
+        const sender = pc.getSenders().find((x) => x.track?.kind === 'audio');
+        if (sender) await sender.replaceTrack(t);
+        stream.removeTrack(old);
+        stream.addTrack(t);
+        setLocalStream(new MediaStream(stream.getTracks()));
+        sendHold(false);
+      } catch {
+        // still busy (phone call going on); try again on the next resume
+      }
+    };
+    const onMute = () => sendHold(true);
+    const onUnmute = () => sendHold(false);
+    const onEnded = () => sendHold(true);
+    const onResume = () => {
+      if (document.visibilityState === 'visible') void reacquire();
+    };
+    audio.addEventListener('mute', onMute);
+    audio.addEventListener('unmute', onUnmute);
+    audio.addEventListener('ended', onEnded);
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    const poll = window.setInterval(() => void reacquire(), 5000);
+    return () => {
+      audio.removeEventListener('mute', onMute);
+      audio.removeEventListener('unmute', onUnmute);
+      audio.removeEventListener('ended', onEnded);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+      window.clearInterval(poll);
+    };
+  }, [callState, credentials, localStream, sendEncryptedSignal]);
+
   const toggleCamera = useCallback(() => {
     const stream = localStreamRef.current;
     if (!stream || stream.getVideoTracks().length === 0) return;
@@ -463,6 +617,25 @@ export function useSecretVoiceCall({
       const callId = payload.callId;
       if (!callId) return;
 
+      if (payload.t === 'call-offer' && activeCallIdRef.current === callId && pcRef.current && callStateRef.current !== 'ringing') {
+        // Same call, new offer: the other side turned on video or restarted the connection.
+        const pc = pcRef.current;
+        try {
+          await pc.setRemoteDescription({ type: 'offer', sdp: payload.b });
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          if (credentials) await sendEncryptedSignal(credentials, 'call-answer', callId, answer.sdp || '');
+        } catch {
+          // ignore a broken renegotiation; the call keeps running as before
+        }
+        return;
+      }
+
+      if (payload.t === 'call-hold') {
+        if (activeCallIdRef.current === callId) setPeerOnHold(payload.b === 'on');
+        return;
+      }
+
       if (payload.t === 'call-offer') {
         if (callStateRef.current !== 'idle') {
           // Already busy in another call
@@ -491,7 +664,9 @@ export function useSecretVoiceCall({
         const pc = pcRef.current;
         if (!pc || activeCallIdRef.current !== callId) return;
         try {
-          setCallState('connecting');
+          const wasReneg = renegotiatingRef.current && callStateRef.current === 'connected';
+          renegotiatingRef.current = false;
+          if (!wasReneg) setCallState('connecting');
           await pc.setRemoteDescription({ type: 'answer', sdp: payload.b });
           const queued = pendingIceRef.current;
           pendingIceRef.current = [];
@@ -530,6 +705,15 @@ export function useSecretVoiceCall({
 
       if (payload.t === 'call-hangup' || payload.t === 'call-reject') {
         if (activeCallIdRef.current !== callId) return;
+        if (payload.t === 'call-reject' && renegotiatingRef.current && callStateRef.current === 'connected') {
+          // Older app on the other side cannot switch to video: keep the voice call.
+          renegotiatingRef.current = false;
+          onError('Karşı tarafın uygulaması görüntülüye geçmeyi desteklemiyor (güncellemesi gerekiyor).');
+          return;
+        }
+        if (payload.t === 'call-reject' && callStateRef.current === 'connected') {
+          return;
+        }
         if (payload.t === 'call-reject' && callStateRef.current === 'calling') {
           onError(`${payload.n || 'Karşı taraf'} aramayı reddetti.`);
         }
@@ -554,6 +738,9 @@ export function useSecretVoiceCall({
     incomingOffer,
     remoteAudioRef,
     isVideo,
+    onHold,
+    peerOnHold,
+    enableVideo,
     cameraOff,
     localStream,
     remoteStream,
