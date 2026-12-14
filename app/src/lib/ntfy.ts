@@ -29,10 +29,12 @@ export interface TransportBase {
   url: string;
 }
 
-/** Our own Cloudflare Worker first (when configured), then the public ntfy servers as backup. */
+/** Our own Cloudflare Worker when configured; otherwise the public ntfy servers. */
 export function transportBases(): TransportBase[] {
   const bases: TransportBase[] = [];
-  if (RELAY_URL) bases.push({ kind: 'relay', url: RELAY_URL });
+  // Only our own server when it is configured (Melis's decision, 2026-12-14).
+  // The public ntfy servers are used only by a build without VITE_RELAY_URL.
+  if (RELAY_URL) return [{ kind: 'relay', url: RELAY_URL }];
   for (const url of [NTFY_BASE, ...BACKUP_SERVERS]) bases.push({ kind: 'ntfy', url });
   return bases;
 }

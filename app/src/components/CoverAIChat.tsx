@@ -14,6 +14,7 @@ import { CoverChatMessage, loadCoverMessages, saveCoverMessages } from '../lib/s
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
 import { API_BASE } from '../lib/config';
+import { generateCoverReply } from '../lib/coverReplies';
 
 interface CoverAIChatProps {
   theme: 'light' | 'dark';
@@ -48,13 +49,13 @@ const STARTER_PROMPTS = [
 
 function generateStaticCoverReply(userText: string): string {
   const lower = userText.toLowerCase();
-  if (lower.includes('python') || lower.includes('csv') || lower.includes('pandas')) {
+  if (lower.includes('pandas') || lower.includes('csv')) {
     return (
       "Aşağıdaki kısa Python betiği ile eksik ve yinelenen satırları tek adımda temizleyebilirsiniz:\n\n" +
       "```python\nimport pandas as pd\n\ndf = pd.read_csv('veri.csv')\ndf = df.dropna(how='all').drop_duplicates()\ndf.to_csv('temiz_veri.csv', index=False)\n```"
     );
   }
-  if (lower.includes('e-posta') || lower.includes('toplantı') || lower.includes('mail')) {
+  if (lower.includes('toplantı') && (lower.includes('e-posta') || lower.includes('ertele'))) {
     return (
       "Konu: Ürün Değerlendirme Toplantısı Hakkında\n\n" +
       "Merhaba,\n\n" +
@@ -62,7 +63,7 @@ function generateStaticCoverReply(userText: string): string {
       "İyi çalışmalar dilerim."
     );
   }
-  if (lower.includes('react') || lower.includes('performans')) {
+  if (lower.includes('react') && lower.includes('render')) {
     return (
       "React performansını korumak için en etkili 4 adım:\n\n" +
       "1. State'i yalnızca ihtiyaç duyan alt bileşende tutun.\n" +
@@ -71,13 +72,7 @@ function generateStaticCoverReply(userText: string): string {
       "4. Büyük modülleri `React.lazy` ile dinamik olarak yükleyin."
     );
   }
-  return (
-    "İsteğiniz incelendi. Bu konuyu üç temel adımda ele alabiliriz:\n\n" +
-    "1. Öncelikli hedefi ve eldeki kısıtları tek cümlede netleştirin.\n" +
-    "2. Tekrar eden adımları küçük ve ölçülebilir parçalara bölün.\n" +
-    "3. İlk taslağı hızlıca çıkarıp gerçek geri bildirime göre sadeleştirin.\n\n" +
-    "İsterseniz belirli bir bölüm üzerinde daha ayrıntılı çalışabiliriz."
-  );
+  return generateCoverReply(userText);
 }
 
 export const CoverAIChat: React.FC<CoverAIChatProps> = ({
@@ -237,7 +232,7 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
         (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io'));
 
       if (!isOnline || isStaticGithubPages) {
-        await new Promise((r) => setTimeout(r, 420));
+        await new Promise((r) => setTimeout(r, 500 + Math.random() * 900));
         const replyMsg: CoverChatMessage = {
           id: `${Date.now()}-a`,
           role: 'assistant',

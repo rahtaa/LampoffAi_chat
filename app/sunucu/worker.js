@@ -148,19 +148,25 @@ async function aiSohbet(req, env) {
     role: m.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: String(m.content ?? '').slice(0, 4000) }],
   }));
-  const r = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_MODEL}:generateContent`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-      body: JSON.stringify({
-        contents,
-        systemInstruction: {
-          parts: [{ text: 'Sen Lampoff AI adlı yardımcı, net ve kibar bir yapay zeka asistanısın. Kullanıcının yazdığı dilde (genellikle Türkçe) kısa, doğru ve pratik yanıtlar ver. Gereksiz uzunluklardan kaçın.' }],
-        },
-      }),
-    }
-  );
+  // Model adı yanlış ya da kaldırılmışsa (404) sıradaki modeli dene.
+  const modeller = [env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-3.8-flash'].filter(Boolean);
+  let r;
+  for (const model of modeller) {
+    r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+        body: JSON.stringify({
+          contents,
+          systemInstruction: {
+            parts: [{ text: 'Sen Lampoff AI adlı yardımcı, net ve kibar bir yapay zeka asistanısın. Kullanıcının yazdığı dilde (genellikle Türkçe) kısa, doğru ve pratik yanıtlar ver. Gereksiz uzunluklardan kaçın.' }],
+          },
+        }),
+      }
+    );
+    if (r.status !== 404) break;
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) return json({ error: data?.error?.message || 'Yapay zeka hatası.' }, r.status);
   const reply = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
