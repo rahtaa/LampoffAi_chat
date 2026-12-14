@@ -956,7 +956,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
   useEffect(() => {
     if (isVisible) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      // Scroll only the message list; scrollIntoView could also shift the fixed page
+      // and push the top bar out of reach.
+      const list = mainScrollRef.current;
+      if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
     }
   }, [isVisible, messages.length, activeTab, peerTyping]);
 
@@ -1021,6 +1024,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mainScrollRef = useRef<HTMLElement>(null);
   const [uploadState, setUploadState] = useState<{ name: string; progress: number } | null>(null);
 
   const handlePickFile = () => {
@@ -1583,7 +1587,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       )}
 
       {/* Main Content */}
-      <main className={`scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${activeTab === 'chat' ? '' : 'pb-safe'}`}>
+      <main ref={mainScrollRef} className={`scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${activeTab === 'chat' ? '' : 'pb-safe'}`}>
         {!cryptoSupported && (
           <div className="mx-auto mt-4 max-w-3xl px-4 sm:px-6">
             <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-4 text-xs leading-relaxed text-rose-200">

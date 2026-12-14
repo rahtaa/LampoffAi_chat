@@ -80,7 +80,7 @@ export default function App() {
       <div
         className={
           secretOpen
-            ? 'block'
+            ? 'h-full overflow-hidden'
             : 'pointer-events-none fixed inset-0 -z-50 overflow-hidden opacity-0'
         }
         aria-hidden={!secretOpen}
