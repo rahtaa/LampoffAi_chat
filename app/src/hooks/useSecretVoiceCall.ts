@@ -146,6 +146,10 @@ export function useSecretVoiceCall({
     [alias, deviceId]
   );
 
+  const [isSharing, setIsSharing] = useState(false);
+  const [peerSharing, setPeerSharing] = useState(false);
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const cameraBeforeShareRef = useRef<MediaStreamTrack | null>(null);
   const onCallEndedRef = useRef(onCallEnded);
   onCallEndedRef.current = onCallEnded;
   const connectedAtRef = useRef<number>(0);
@@ -163,6 +167,19 @@ export function useSecretVoiceCall({
       } catch {
         // ignore
       }
+    }
+    if (screenTrackRef.current) {
+      screenTrackRef.current.onended = null;
+      screenTrackRef.current.stop();
+      screenTrackRef.current = null;
+    }
+    if (cameraBeforeShareRef.current) {
+      cameraBeforeShareRef.current.stop();
+      cameraBeforeShareRef.current = null;
+    }
+    if (mountedRef.current) {
+      setIsSharing(false);
+      setPeerSharing(false);
     }
     connectedAtRef.current = 0;
     endReasonRef.current = null;
@@ -616,6 +633,91 @@ export function useSecretVoiceCall({
     };
   }, [callState, credentials, localStream, sendEncryptedSignal]);
 
+  const canShareScreen =
+    typeof navigator !== 'undefined' &&
+    !!navigator.mediaDevices &&
+    typeof navigator.mediaDevices.getDisplayMedia === 'function' &&
+    !(window as unknown as { LampoffNative?: unknown }).LampoffNative;
+
+  const stopScreenShare = useCallback(async () => {
+    const screen = screenTrackRef.current;
+    const pc = pcRef.current;
+    const stream = localStreamRef.current;
+    if (!screen) return;
+    screenTrackRef.current = null;
+    screen.onended = null;
+    const sender = pc?.getSenders().find((x) => x.track === screen);
+    const camera = cameraBeforeShareRef.current;
+    cameraBeforeShareRef.current = null;
+    try {
+      if (sender) await sender.replaceTrack(camera);
+    } catch {
+      // peer gone
+    }
+    if (stream) {
+      stream.removeTrack(screen);
+      if (camera) stream.addTrack(camera);
+      setLocalStream(new MediaStream(stream.getTracks()));
+    }
+    screen.stop();
+    setIsSharing(false);
+    const creds = credentials;
+    const callId = activeCallIdRef.current;
+    if (creds && callId) void sendEncryptedSignal(creds, 'call-hold', callId, 'screen-off').catch(() => {});
+  }, [credentials, sendEncryptedSignal]);
+
+  /** Share this computer's screen in the running call (keeps going on the AI screen). */
+  const startScreenShare = useCallback(async () => {
+    const pc = pcRef.current;
+    const stream = localStreamRef.current;
+    if (!pc || !stream || callStateRef.current !== 'connected' || screenTrackRef.current) return;
+    let screen: MediaStreamTrack;
+    try {
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false });
+      screen = display.getVideoTracks()[0];
+    } catch {
+      return; // the user closed the picker
+    }
+    try {
+      screen.contentHint = 'detail';
+    } catch {
+      // older browsers
+    }
+    screenTrackRef.current = screen;
+    screen.onended = () => void stopScreenShare();
+    const camera = stream.getVideoTracks()[0] || null;
+    const sender = camera ? pc.getSenders().find((x) => x.track === camera) : undefined;
+    if (camera && sender) {
+      cameraBeforeShareRef.current = camera;
+      stream.removeTrack(camera);
+      stream.addTrack(screen);
+      await sender.replaceTrack(screen);
+    } else {
+      stream.addTrack(screen);
+      const slot = pc
+        .getTransceivers()
+        .find((t) => t.receiver.track?.kind === 'video' && !t.sender.track && t.currentDirection !== 'stopped');
+      if (slot) {
+        await slot.sender.replaceTrack(screen);
+        slot.direction = 'sendrecv';
+      } else {
+        pc.addTrack(screen, stream);
+      }
+      try {
+        await renegotiate(false);
+      } catch {
+        onError('Ekran paylaşılamadı.');
+      }
+    }
+    setLocalStream(new MediaStream(stream.getTracks()));
+    setIsVideo(true);
+    setIsSharing(true);
+    const creds = credentials;
+    const callId = activeCallIdRef.current;
+    if (creds && callId) void sendEncryptedSignal(creds, 'call-hold', callId, 'screen-on').catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [credentials, onError, renegotiate, sendEncryptedSignal, stopScreenShare]);
+
   const toggleCamera = useCallback(() => {
     const stream = localStreamRef.current;
     if (!stream || stream.getVideoTracks().length === 0) return;
@@ -635,6 +737,8 @@ export function useSecretVoiceCall({
       if (!stream) return;
       cameraHeldRef.current = hold;
       stream.getVideoTracks().forEach((t) => {
+        // A shared screen keeps going on the AI screen; only the camera pauses.
+        if (t === screenTrackRef.current) return;
         t.enabled = !hold && !cameraOff;
       });
     },
@@ -690,7 +794,9 @@ export function useSecretVoiceCall({
       }
 
       if (payload.t === 'call-hold') {
-        if (activeCallIdRef.current === callId) setPeerOnHold(payload.b === 'on');
+        if (activeCallIdRef.current !== callId) return;
+        if (payload.b === 'screen-on' || payload.b === 'screen-off') setPeerSharing(payload.b === 'screen-on');
+        else setPeerOnHold(payload.b === 'on');
         return;
       }
 
@@ -801,6 +907,11 @@ export function useSecretVoiceCall({
     onHold,
     peerOnHold,
     enableVideo,
+    canShareScreen,
+    isSharing,
+    peerSharing,
+    startScreenShare,
+    stopScreenShare,
     cameraOff,
     localStream,
     remoteStream,

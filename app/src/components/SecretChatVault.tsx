@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React, {
   useCallback,
   useEffect,
@@ -34,6 +35,8 @@ import {
   Video,
   VideoOff,
   SwitchCamera,
+  ScreenShare,
+  ScreenShareOff,
   Wifi,
   WifiOff,
   X,
@@ -142,6 +145,15 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const [lampFlashKey, setLampFlashKey] = useState<number>(0);
   const [lampFlashing, setLampFlashing] = useState<boolean>(false);
   const [glowTick, setGlowTick] = useState(0);
+  // Just after opening, swallow taps for a moment: the fast taps that opened the room on the
+  // cover's gear must not land on a button here.
+  const [tapGuard, setTapGuard] = useState(false);
+  useEffect(() => {
+    if (!isVisible) return;
+    setTapGuard(true);
+    const t = window.setTimeout(() => setTapGuard(false), 900);
+    return () => window.clearTimeout(t);
+  }, [isVisible]);
   const nativeGlow = (window as unknown as { LampoffNative?: { glowAllowed?: () => boolean } }).LampoffNative;
   const glowSupported = typeof nativeGlow?.glowAllowed === 'function';
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1403,6 +1415,14 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
   return (
     <>
+    {tapGuard && (
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-[80]"
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={(e) => e.stopPropagation()}
+      />
+    )}
     <div
       className={`relative flex h-full flex-col overflow-hidden bg-[#111318] text-slate-200 transition-all duration-200 select-none sm:select-auto ${
         curtainLocked ? 'pointer-events-none scale-[0.99] blur-2xl' : ''
@@ -1702,7 +1722,23 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                         <span className="hidden min-[400px]:inline">Görüntülü</span>
                       </button>
                     )}
-                  {voiceCall.isVideo && voiceCall.localStream && voiceCall.localStream.getVideoTracks().length > 0 && (
+                  {voiceCall.callState === 'connected' && voiceCall.canShareScreen && (
+                    <button
+                      type="button"
+                      onClick={() => void (voiceCall.isSharing ? voiceCall.stopScreenShare() : voiceCall.startScreenShare())}
+                      aria-label={voiceCall.isSharing ? 'Ekran paylaşımını durdur' : 'Ekranı paylaş'}
+                      title={voiceCall.isSharing ? 'Ekran paylaşımını durdur' : 'Ekranı paylaş'}
+                      className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium ${
+                        voiceCall.isSharing
+                          ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                          : 'border-slate-700 bg-[#171A21] text-slate-200 hover:border-slate-600'
+                      }`}
+                    >
+                      {voiceCall.isSharing ? <ScreenShareOff className="h-3.5 w-3.5" /> : <ScreenShare className="h-3.5 w-3.5" />}
+                      <span className="hidden min-[400px]:inline">{voiceCall.isSharing ? 'Durdur' : 'Ekran'}</span>
+                    </button>
+                  )}
+                  {voiceCall.isVideo && !voiceCall.isSharing && voiceCall.localStream && voiceCall.localStream.getVideoTracks().length > 0 && (
                     <>
                       <button
                         type="button"
@@ -1743,7 +1779,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             <CallVideoPanel
               local={voiceCall.localStream}
               remote={voiceCall.remoteStream}
-              cameraOff={voiceCall.cameraOff}
+              cameraOff={voiceCall.cameraOff && !voiceCall.isSharing}
+              sharing={voiceCall.isSharing}
+              peerSharing={voiceCall.peerSharing}
               connected={voiceCall.callState === 'connected'}
               peerAlias={voiceCall.peerAlias}
             />
@@ -2207,16 +2245,6 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   className="hidden"
                   onChange={(e) => void handleFileChosen(e)}
                 />
-                <button
-                  type="button"
-                  onClick={handlePickFile}
-                  disabled={!credentials || !!uploadState}
-                  aria-label="Dosya gönder"
-                  title="Dosya gönder"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35"
-                >
-                  <Paperclip className="h-4 w-4" />
-                </button>
                 <textarea
                   rows={1}
                   value={draft}
@@ -2229,6 +2257,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   }
                   className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
+                {/* Right side: the bottom-left corner is where the cover's 3-tap gear sits. */}
+                <button
+                  type="button"
+                  onClick={handlePickFile}
+                  disabled={!credentials || !!uploadState}
+                  aria-label="Dosya gönder"
+                  title="Dosya gönder"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => (editingId ? void handleSaveEdit() : void handleSendSecretMessage())}
@@ -2671,21 +2710,25 @@ function CallVideoPanel({
   local,
   remote,
   cameraOff,
+  sharing,
+  peerSharing,
   connected,
   peerAlias,
 }: {
   local: MediaStream | null;
   remote: MediaStream | null;
   cameraOff: boolean;
+  sharing: boolean;
+  peerSharing: boolean;
   connected: boolean;
   peerAlias: string;
 }) {
   const remoteHasVideo = Boolean(remote && remote.getVideoTracks().length > 0);
   return (
-    <div className="relative mx-auto mt-2.5 aspect-[3/4] max-h-[55dvh] w-full max-w-md overflow-hidden rounded-2xl border border-slate-800 bg-black sm:aspect-video sm:max-w-3xl">
+    <div className={`relative mx-auto mt-2.5 w-full overflow-hidden rounded-2xl border border-slate-800 bg-black ${peerSharing ? 'aspect-video max-h-[70dvh] max-w-5xl' : 'aspect-[3/4] max-h-[55dvh] max-w-md sm:aspect-video sm:max-w-3xl'}`}>
       {/* Sound plays through the hidden audio element; this one is picture only. */}
       {remoteHasVideo ? (
-        <StreamVideo stream={remote} muted className="h-full w-full object-cover" />
+        <StreamVideo stream={remote} muted className={`h-full w-full ${peerSharing ? 'object-contain' : 'object-cover'}`} />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-xs text-slate-500">
           {connected ? `${peerAlias} kamerasını açmadı` : 'Bağlanıyor...'}
@@ -2698,7 +2741,7 @@ function CallVideoPanel({
               <VideoOff className="h-4 w-4 text-slate-500" />
             </div>
           ) : (
-            <StreamVideo stream={local} muted className="h-full w-full -scale-x-100 object-cover" />
+            <StreamVideo stream={local} muted className={`h-full w-full ${sharing ? 'object-contain' : '-scale-x-100 object-cover'}`} />
           )}
         </div>
       )}
@@ -2709,6 +2752,7 @@ function CallVideoPanel({
 function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) => void }) {
   const [progress, setProgress] = useState<number | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [fullView, setFullView] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const blobRef = useRef<Blob | null>(null);
   const isImage = /^image\/(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(meta.mime);
@@ -2746,7 +2790,47 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
   return (
     <div className="min-w-[200px] max-w-[280px]">
       {preview && (
-        <img src={preview} alt={meta.name} className="mb-2 max-h-72 w-full rounded-lg object-contain" />
+        <button
+          type="button"
+          onClick={() => setFullView(true)}
+          aria-label="Resmi büyüt"
+          className="mb-2 block w-full cursor-zoom-in"
+        >
+          <img src={preview} alt={meta.name} className="max-h-72 w-full rounded-lg object-contain" />
+        </button>
+      )}
+      {preview && fullView && createPortal(
+        <div
+          data-no-hide="true"
+          role="dialog"
+          aria-label="Resim"
+          onClick={() => setFullView(false)}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/95 p-2"
+          style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 8px)', paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 8px)' }}
+        >
+          <img src={preview} alt={meta.name} className="max-h-full max-w-full object-contain" style={{ touchAction: 'pinch-zoom' }} />
+          <div className="absolute right-3 top-3 flex gap-2" style={{ top: 'max(env(safe-area-inset-top, 0px), 12px)' }}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleOpen();
+              }}
+              className="flex h-10 items-center gap-1.5 rounded-xl bg-white/15 px-3 text-sm font-medium text-white backdrop-blur hover:bg-white/25"
+            >
+              <Download className="h-4 w-4" /> Kaydet
+            </button>
+            <button
+              type="button"
+              aria-label="Kapat"
+              onClick={() => setFullView(false)}
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 text-white backdrop-blur hover:bg-white/25"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>,
+        document.body
       )}
       <div className="flex items-center gap-2.5 rounded-lg border border-slate-700/70 bg-black/20 p-2">
         <FileText className="h-5 w-5 shrink-0 text-slate-400" />
