@@ -35,6 +35,7 @@ export interface DecryptedPayload {
   part?: number;
   total?: number;
   gid?: string;
+  rt?: { id: string; n: string; x: string }; // reply: quoted message id, sender name, short text
 }
 
 export interface EncryptedEnvelope {

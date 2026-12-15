@@ -41,6 +41,7 @@ import {
   WifiOff,
   X,
   MapPin,
+  CornerUpLeft,
 } from 'lucide-react';
 import {
   ChannelConfig,
@@ -816,6 +817,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           kind: 'msg',
           status: 'sent',
           ttl: decrypted.ttl,
+          ...(decrypted.rt && typeof decrypted.rt.id === 'string'
+            ? { replyTo: { id: decrypted.rt.id.slice(0, 80), n: String(decrypted.rt.n || '').slice(0, 40), x: String(decrypted.rt.x || '').slice(0, 140) } }
+            : {}),
           expiresAt: ttlMs ? Date.now() + ttlMs : undefined,
         };
 
@@ -997,6 +1001,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           b: chunks[i],
           ts: item.timestamp,
           ...(item.ttl ? { ttl: item.ttl } : {}),
+          ...(item.replyTo ? { rt: item.replyTo } : {}),
           ...(chunks.length > 1 ? { gid: item.id, part: i + 1, total: chunks.length } : {}),
         };
         const envelope = await encryptPayload(creds.aesKey, payload);
@@ -1168,7 +1173,85 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     updateMessage(msg.id, { deleted: true, body: '', reactions: undefined });
   };
 
+  // --- Reply (swipe right like WhatsApp, or the reply button) ----------------------
+  const [replyingTo, setReplyingTo] = useState<{ id: string; n: string; x: string } | null>(null);
+  const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
+  const swipeRef = useRef<{ id: string; x0: number; y0: number; dx: number; locked: 'h' | 'v' | null } | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  const replySnippet = (msg: SecretMessageItem): string => {
+    if (msg.deleted) return 'Silinmiş mesaj';
+    const call = parseCallLog(msg.body);
+    if (call) return describeCallLog(call, msg.isOwn).text;
+    const loc = parseLocMessage(msg.body);
+    if (loc) return loc.live ? '📍 Canlı konum' : '📍 Konum';
+    const file = parseFileMessage(msg.body);
+    if (file) return `📎 ${file.name}`;
+    return msg.body.replace(/\s+/g, ' ').slice(0, 140);
+  };
+
+  const startReply = (msg: SecretMessageItem) => {
+    setMessageMenu(null);
+    if (editingId) {
+      setEditingId(null);
+      setDraft('');
+    }
+    setReplyingTo({ id: msg.id, n: msg.isOwn ? 'Sen' : msg.senderAlias || 'Arkadaş', x: replySnippet(msg) });
+    window.setTimeout(() => composerRef.current?.focus(), 50);
+  };
+
+  // Name is resolved on this device: the sender's "Sen" would be wrong here.
+  const replyName = (rt: { id: string; n: string }) => {
+    const target = messages.find((m) => m.id === rt.id);
+    if (target) return target.isOwn ? 'Sen' : target.senderAlias || 'Arkadaş';
+    return rt.n === 'Sen' ? 'Arkadaş' : rt.n;
+  };
+
+  const jumpToMessage = (id: string) => {
+    const el = document.getElementById(`msg-${id}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('ring-2', 'ring-sky-400/60', 'rounded-xl');
+    window.setTimeout(() => el.classList.remove('ring-2', 'ring-sky-400/60', 'rounded-xl'), 1400);
+  };
+
+  const swipeHandlers = (msg: SecretMessageItem) => ({
+    onTouchStart: (e: React.TouchEvent) => {
+      if (msg.deleted || editingId) return;
+      const t = e.touches[0];
+      swipeRef.current = { id: msg.id, x0: t.clientX, y0: t.clientY, dx: 0, locked: null };
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      const s = swipeRef.current;
+      if (!s || s.id !== msg.id) return;
+      const t = e.touches[0];
+      const dx = t.clientX - s.x0;
+      const dy = t.clientY - s.y0;
+      if (!s.locked) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        s.locked = Math.abs(dx) > Math.abs(dy) * 1.3 && dx > 0 ? 'h' : 'v';
+      }
+      if (s.locked !== 'h') return;
+      s.dx = Math.max(0, Math.min(dx, 90));
+      setSwipe({ id: msg.id, dx: s.dx });
+    },
+    onTouchEnd: () => {
+      const s = swipeRef.current;
+      swipeRef.current = null;
+      setSwipe(null);
+      if (s && s.locked === 'h' && s.dx >= 60) {
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          // ignore
+        }
+        startReply(msg);
+      }
+    },
+  });
+
   const startEdit = (msg: SecretMessageItem) => {
+    setReplyingTo(null);
     setMessageMenu(null);
     setEditingId(msg.id);
     setDraft(msg.body);
@@ -1439,6 +1522,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     const groupId = generateRandomId();
     const now = Date.now();
     const activeTtl = ttlSeconds > 0 ? ttlSeconds : undefined;
+    const rt = bodyOverride === undefined && replyingTo ? replyingTo : undefined;
+    if (rt) setReplyingTo(null);
 
     const localItem: SecretMessageItem = {
       id: groupId,
@@ -1451,6 +1536,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       status: 'sending',
       ttl: activeTtl,
       expiresAt: activeTtl ? now + activeTtl * 1000 : undefined,
+      ...(rt ? { replyTo: rt } : {}),
     };
 
     setMessages((prev) => {
@@ -1472,6 +1558,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           b: chunks[i],
           ts: now,
           ...(activeTtl ? { ttl: activeTtl } : {}),
+          ...(rt ? { rt } : {}),
           ...(chunks.length > 1 ? { gid: groupId, part: i + 1, total: chunks.length } : {}),
         };
         const envelope = await encryptPayload(credentials.aesKey, payload);
@@ -2190,10 +2277,22 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   return (
                     <div
                       key={msg.id}
-                      className={`flex flex-col ${msg.isOwn ? 'items-end' : 'items-start'}`}
+                      id={`msg-${msg.id}`}
+                      className={`relative flex flex-col transition-shadow ${msg.isOwn ? 'items-end' : 'items-start'}`}
+                      {...swipeHandlers(msg)}
                     >
+                      {swipe?.id === msg.id && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-slate-800 text-slate-200"
+                          style={{ opacity: Math.min(1, swipe.dx / 60) }}
+                        >
+                          <CornerUpLeft className="h-4 w-4" />
+                        </span>
+                      )}
                       <div
                         data-no-hide="true"
+                        style={swipe?.id === msg.id ? { transform: `translateX(${swipe.dx}px)` } : { transition: 'transform 150ms' }}
                         className={`select-text group relative max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed sm:max-w-[75%] ${
                           isFirstArrival ? 'animate-first-msg overflow-hidden' : ''
                         } ${
@@ -2258,6 +2357,16 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           )}
                         </div>
 
+                        {msg.replyTo && !msg.deleted && (
+                          <button
+                            type="button"
+                            onClick={() => jumpToMessage(msg.replyTo!.id)}
+                            className="mb-1.5 block w-full min-w-0 rounded-md border-l-2 border-emerald-400/70 bg-black/20 px-2 py-1 text-left text-xs hover:bg-black/30"
+                          >
+                            <span className="block font-semibold text-emerald-300/90">{replyName(msg.replyTo)}</span>
+                            <span className="line-clamp-2 break-words text-slate-400">{msg.replyTo.x}</span>
+                          </button>
+                        )}
                         {(() => {
                           if (msg.deleted) {
                             return <div className="italic text-slate-500">Bu mesaj silindi</div>;
@@ -2306,6 +2415,15 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           </div>
                           {!msg.deleted && (
                           <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => startReply(msg)}
+                              aria-label="Yanıtla"
+                              title="Yanıtla"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-slate-300"
+                            >
+                              <CornerUpLeft className="h-3.5 w-3.5" />
+                            </button>
                             {msg.isOwn && !parseFileMessage(msg.body) && !parseCallLog(msg.body) && !parseLocMessage(msg.body) && (
                               <button
                                 type="button"
@@ -2445,6 +2563,22 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 <span className="tabular-nums">%{Math.round(uploadState.progress * 100)}</span>
               </div>
             )}
+            {replyingTo && !editingId && (
+              <div className="mb-2 flex items-center gap-2 rounded-lg border-l-2 border-emerald-400/70 bg-[#171A21] px-3 py-1.5 text-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-emerald-300/90">{replyingTo.n} yanıtlanıyor</div>
+                  <div className="truncate text-slate-400">{replyingTo.x}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(null)}
+                  aria-label="Yanıtı iptal et"
+                  className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
             {editingId && (
               <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-950/30 px-3 py-1.5 text-xs text-sky-200">
                 <span className="flex items-center gap-1.5">
@@ -2465,6 +2599,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   onChange={(e) => void handleFileChosen(e)}
                 />
                 <textarea
+                  ref={composerRef}
                   rows={1}
                   value={draft}
                   onChange={(e) => handleDraftChange(e.target.value)}

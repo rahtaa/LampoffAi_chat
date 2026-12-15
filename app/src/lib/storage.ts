@@ -24,6 +24,7 @@ export interface SecretMessageItem {
   reactions?: Record<string, string>; // senderId -> emoji
   deleted?: boolean; // shown as "Bu mesaj silindi"
   editedAt?: number; // unix ms of the last edit
+  replyTo?: { id: string; n: string; x: string }; // quoted message (swipe to reply)
 }
 
 export interface PrivacyCurtainConfig {

@@ -111,3 +111,7 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 - Uygulama öndeyken güncellemeleri sayfa yollar. Arka planda ya da kapalıyken telefon yollar: zarf `{v,id,iv,ct,lk:<paylaşım id>}`, `k` ile AES-GCM. Alıcı `lk` görünce o paylaşımın anahtarıyla çözer, sadece `t:'loc'`, aynı targetId ve aynı gönderen kabul edilir.
 - Android: `LocService` (foreground service type location, LocationManager GPS+ağ, bildirim "Rota önerin güncelleniyor…"), paylaşım bitince kendini durdurur. iPhone: App.swift `LiveLocation` (CLLocationManager, UIBackgroundModes location, mavi konum işareti). Uygulamayı yukarı kaydırıp tamamen kapatınca iPhone durdurur.
 - Sürüm: Android versionCode 18, iOS 2.15 (350). Swift kodu bu ortamda derlenemedi, Xcode'da ilk derlemede kontrol edilmeli.
+
+## 2.16
+- Sağa kaydırarak yanıt (WhatsApp gibi): mesajı sağa çek veya "Yanıtla" düğmesi. Payload `rt:{id,n,x}`, yerelde `replyTo`. Alıntıdaki isim alıcı cihazda mesaj id'sinden çözülür.
+- Android (proje repoda değil, build-tools/android-kaynak-2.16.zip): açılışta pil optimizasyonu muafiyeti istenir (en fazla 3 kez), Realme/Oppo arka plan servisini öldürmesin diye. versionCode 20. iOS derleme 360.
