@@ -13,6 +13,8 @@ import {
   setEntryPin,
   setDecoyPin,
   setFlipHide,
+  setShowPresence,
+  showPresenceEnabled,
 } from '../lib/appLock';
 
 function Switch({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
@@ -37,6 +39,7 @@ export function EntryLockSettings() {
   const [lock, setLock] = useState(loadEntryLock);
   const [kind, setKind] = useState<BioKind>('none');
   const [flip, setFlip] = useState(flipHideEnabled);
+  const [presence, setPresence] = useState(showPresenceEnabled);
   const [pinFor, setPinFor] = useState<'pin' | 'both' | null>(null); // asking a (new) PIN for this mode
   const [pin1, setPin1] = useState('');
   const [pin2, setPin2] = useState('');
@@ -244,6 +247,23 @@ export function EntryLockSettings() {
           onClick={() => {
             setFlipHide(!flip);
             setFlip(!flip);
+          }}
+        />
+      </div>
+      <div className="flex items-start justify-between gap-4 pt-1">
+        <div>
+          <div className="font-semibold text-slate-200">Çevrimiçi ve son görülme</div>
+          <p className="mt-1 leading-relaxed text-slate-400">
+            Açıkken karşı taraf senin çevrimiçi olduğunu ve en son ne zaman baktığını görür, sen de onunkini.
+            Kapatınca ikisi de gizlenir.
+          </p>
+        </div>
+        <Switch
+          on={presence}
+          label="Çevrimiçi ve son görülme"
+          onClick={() => {
+            setShowPresence(!presence);
+            setPresence(!presence);
           }}
         />
       </div>

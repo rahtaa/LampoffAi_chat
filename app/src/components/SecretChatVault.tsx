@@ -112,6 +112,7 @@ import { VoiceCard } from './VoiceCard';
 import { StickerView } from './StickerView';
 import { encodeStickerMessage, parseStickerMessage, STICKERS } from '../lib/stickers';
 import { EntryLockSettings } from './EntryLockSettings';
+import { showPresenceEnabled } from '../lib/appLock';
 import { AppIconSettings } from './AppIconSettings';
 import { formatDuration, startVoiceRecording, voiceFileName, voiceSupported, VoiceRecording } from '../lib/voice';
 
@@ -129,6 +130,18 @@ interface SecretChatVaultProps {
 type VaultTab = 'chat' | 'connect' | 'guide';
 
 const REACTION_OPTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+function formatLastSeen(t: number): string {
+  const d = new Date(t);
+  const now = new Date();
+  const hm = d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  if (Date.now() - t < 60000) return 'az önce';
+  if (diff === 0) return `bugün ${hm}`;
+  if (diff === 1) return `dün ${hm}`;
+  return `${d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' })} ${hm}`;
+}
 
 function formatAutoPurgeLabel(minutes: number): string {
   if (minutes <= 0) return 'Kapalı';
@@ -165,6 +178,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
   const [peerTyping, setPeerTyping] = useState<{ alias: string; until: number; rec?: boolean } | null>(null);
   const [peerOnline, setPeerOnline] = useState<{ alias: string; until: number } | null>(null);
+  // "Son görülme": last time the other side was active in the room (kept per channel).
+  const [lastSeen, setLastSeen] = useState<{ alias: string; t: number } | null>(null);
   const [firstOnlineEffectMsgId, setFirstOnlineEffectMsgId] = useState<string | null>(null);
   const [lampFlashKey, setLampFlashKey] = useState<number>(0);
   const [lampFlashing, setLampFlashing] = useState<boolean>(false);
@@ -419,6 +434,11 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         awaitingFirstMsgOnOnlineRef.current = false;
         setCredentials(creds);
         setMessages(loadTopicMessages(creds.topicId, prefs.autoPurgeMinutes));
+        try {
+          setLastSeen(JSON.parse(localStorage.getItem(`lampoff_lastseen_${creds.topicId}`) || 'null'));
+        } catch {
+          setLastSeen(null);
+        }
         setErrorBanner(null);
       })
       .catch((err: unknown) => {
@@ -491,6 +511,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       type: DecryptedPayload['t'],
       extra?: Partial<DecryptedPayload>
     ) => {
+      // Hidden online status: send no presence at all (so no "son görülme" either).
+      // Only an "offline, hidden" notice still goes, so the other side stops showing us online.
+      const hidden = type === 'presence' && !showPresenceEnabled();
+      if (hidden && extra?.online !== false) return;
       try {
         const payload: DecryptedPayload = {
           v: 1,
@@ -501,6 +525,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           b: '',
           ts: Date.now(),
           ...extra,
+          ...(hidden ? { b: 'hide' } : {}),
         };
         const envelope = await encryptPayload(creds.aesKey, payload);
         await publishEncryptedMessage(creds.topicId, envelope);
@@ -530,6 +555,29 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
       const isSelf = decrypted.s === prefs.deviceId;
       const now = Date.now();
+
+      // The other side hid their online status: forget their last-seen time too.
+      if (!isSelf && decrypted.t === 'presence' && decrypted.b === 'hide' && now - decrypted.ts < 120000) {
+        localStorage.removeItem(`lampoff_lastseen_${creds.topicId}`);
+        setLastSeen(null);
+      }
+
+      // Remember when the other side was last active (presence, typing, a message).
+      if (!isSelf && !lk && ['presence', 'typing', 'msg'].includes(decrypted.t) && decrypted.b !== 'hide' && decrypted.ts <= now + 60000) {
+        const seenT = Math.min(decrypted.ts, now);
+        const key = `lampoff_lastseen_${creds.topicId}`;
+        let prevT = 0;
+        try {
+          prevT = (JSON.parse(localStorage.getItem(key) || 'null') as { t?: number } | null)?.t || 0;
+        } catch {
+          // ignore
+        }
+        if (seenT > prevT) {
+          const v = { alias: decrypted.n || 'Arkadaş', t: seenT };
+          localStorage.setItem(key, JSON.stringify(v));
+          setLastSeen(v);
+        }
+      }
 
       if (decrypted.t === 'typing') {
         if (!isSelf && now - decrypted.ts < 8000) {
@@ -1186,6 +1234,15 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     }, 800);
     return () => window.clearTimeout(t);
   }, [messages, isVisible, pageVisible, activeTab, credentials, sendControlEvent]);
+
+  // Online-status setting changed: tell the other side right away (online again, or hidden).
+  useEffect(() => {
+    const on = () => {
+      if (credentials && isVisible) void sendControlEvent(credentials, 'presence', { online: showPresenceEnabled() });
+    };
+    window.addEventListener('lp-presence-pref', on);
+    return () => window.removeEventListener('lp-presence-pref', on);
+  }, [credentials, isVisible, sendControlEvent]);
 
   const handleDraftChange = (val: string) => {
     setDraft(val);
@@ -2465,10 +2522,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   <span className="font-medium text-slate-200">
                     {peerTyping.alias} {peerTyping.rec ? 'ses kaydediyor...' : 'yazıyor...'}
                   </span>
-                ) : peerOnline ? (
+                ) : peerOnline && showPresenceEnabled() ? (
                   <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300/95">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                     <span>{peerOnline.alias} çevrimiçi</span>
+                  </span>
+                ) : lastSeen && showPresenceEnabled() ? (
+                  <span className="inline-flex items-center gap-1.5 text-slate-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-slate-600" />
+                    <span>
+                      {lastSeen.alias} son görülme {formatLastSeen(lastSeen.t)}
+                    </span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-slate-500">

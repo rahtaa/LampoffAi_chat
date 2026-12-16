@@ -180,3 +180,14 @@ export function flipHideEnabled(): boolean {
 export function setFlipHide(on: boolean): void {
   localStorage.setItem(FLIP_KEY, on ? '1' : '0');
 }
+
+// --- Online / last seen ---
+const PRESENCE_KEY = 'lampoff_show_presence_v1';
+/** Share my "online" state (and so my last-seen time) with the other side. */
+export function showPresenceEnabled(): boolean {
+  return localStorage.getItem(PRESENCE_KEY) !== '0';
+}
+export function setShowPresence(on: boolean): void {
+  localStorage.setItem(PRESENCE_KEY, on ? '1' : '0');
+  window.dispatchEvent(new Event('lp-presence-pref'));
+}
