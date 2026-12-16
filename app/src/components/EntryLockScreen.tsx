@@ -35,11 +35,16 @@ export function EntryLockScreen({ onUnlock, onCancel }: { onUnlock: () => void; 
       onUnlock();
       return;
     }
-    if (!lock.bio) return;
+    if (lock.mode === 'pin') return;
     let alive = true;
     void biometricKind().then((k) => {
       if (!alive) return;
       setKind(k);
+      // Face ID / fingerprint only, but the phone no longer offers it: never lock her out.
+      if (lock.mode === 'bio' && k === 'none') {
+        onUnlock();
+        return;
+      }
       if (k !== 'none' && Date.now() >= waitUntil) void tryBio();
     });
     return () => {
@@ -96,6 +101,38 @@ export function EntryLockScreen({ onUnlock, onCancel }: { onUnlock: () => void; 
   const waiting = waitUntil > now;
   const BioIcon = kind === 'face' ? ScanFace : Fingerprint;
 
+  if (lock?.mode === 'bio') {
+    return (
+      <div
+        data-no-hide="true"
+        role="dialog"
+        aria-label="Kilit"
+        className="fixed inset-0 z-[90] flex flex-col items-center justify-center gap-5 bg-[#0D0F14] px-6 text-slate-100"
+      >
+        <button
+          type="button"
+          aria-label="Vazgeç"
+          onClick={onCancel}
+          className="absolute right-4 flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white"
+          style={{ top: 'max(env(safe-area-inset-top, 0px), 16px)' }}
+        >
+          <X className="h-5 w-5" />
+        </button>
+        <button
+          type="button"
+          disabled={busy || kind === 'none'}
+          onClick={() => void tryBio()}
+          aria-label={bioLabel(kind)}
+          className="flex h-24 w-24 items-center justify-center rounded-3xl border border-slate-700 bg-slate-800/70 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+        >
+          <BioIcon className="h-12 w-12" />
+        </button>
+        <div className="text-sm text-slate-300">{kind === 'none' ? '...' : `${bioLabel(kind)} ile aç`}</div>
+        <div className="h-5 text-xs text-rose-400">{error === 'Doğrulanamadı. PIN ile dene.' ? 'Doğrulanamadı. Tekrar dene.' : error}</div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-no-hide="true"
@@ -135,7 +172,7 @@ export function EntryLockScreen({ onUnlock, onCancel }: { onUnlock: () => void; 
             {d}
           </button>
         ))}
-        {lock?.bio && kind !== 'none' ? (
+        {lock?.mode === 'both' && kind !== 'none' ? (
           <button
             type="button"
             aria-label={bioLabel(kind)}

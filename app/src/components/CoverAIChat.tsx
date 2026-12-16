@@ -1,5 +1,6 @@
 import { MiniMarkdown } from './MiniMarkdown';
 import React, { useEffect, useRef, useState } from 'react';
+import { useAutoGrow } from '../hooks/useAutoGrow';
 import {
   ArrowUp,
   Check,
@@ -93,6 +94,7 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
 
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useAutoGrow(textareaRef, input);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
   const footerTapTimeRef = useRef<number>(0);
@@ -567,7 +569,7 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Lampoff AI'a bir şey sorun..."
-              className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
+              className="min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
             />
             <button
               type="button"

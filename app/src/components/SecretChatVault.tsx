@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useAutoGrow } from '../hooks/useAutoGrow';
 import {
   ArrowUp,
   Clock,
@@ -1609,6 +1610,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   // --- Voice messages: hold the mic, slide left to cancel, let go to send ---
   const recRef = useRef<{ rec: VoiceRecording | null; x0: number; cancelled: boolean; released: boolean } | null>(null);
   const [recUi, setRecUi] = useState<{ ms: number; level: number; cancelHint: boolean } | null>(null);
+  useAutoGrow(composerRef, draft, activeTab === 'chat' && !recUi);
   useEffect(() => {
     if (!recUi) return;
     const t = window.setInterval(() => {
@@ -2892,7 +2894,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
                       : 'Mesaj yazın...'
                   }
-                  className={`max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
+                  className={`min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
                 />
                 {/* Right side: the bottom-left corner is where the cover's 3-tap gear sits. */}
                 <div className={`relative shrink-0 ${recUi ? 'hidden' : ''}`}>

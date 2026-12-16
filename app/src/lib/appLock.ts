@@ -5,11 +5,14 @@
 const KEY = 'lampoff_entry_guard_v1';
 const FLIP_KEY = 'lampoff_flip_hide_v1';
 
+export type LockMode = 'pin' | 'bio' | 'both';
+
 export interface EntryLock {
   on: boolean;
+  mode: LockMode; // pin only, phone biometrics only, or either of them
   salt: string;
   hash: string;
-  bio: boolean; // also offer the phone's biometric unlock
+  bio: boolean; // biometrics offered (mode bio/both)
 }
 
 export type BioKind = 'face' | 'touch' | 'bio' | 'code' | 'none';
@@ -28,23 +31,29 @@ async function hashPin(pin: string, salt: string): Promise<string> {
 
 export function loadEntryLock(): EntryLock | null {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) || 'null') as EntryLock | null;
-    if (v && v.on && typeof v.hash === 'string' && typeof v.salt === 'string') return { ...v, bio: Boolean(v.bio) };
+    const v = JSON.parse(localStorage.getItem(KEY) || 'null') as Partial<EntryLock> | null;
+    if (!v || !v.on) return null;
+    const mode: LockMode = v.mode === 'bio' || v.mode === 'pin' || v.mode === 'both' ? v.mode : v.bio ? 'both' : 'pin';
+    if (mode !== 'bio' && (typeof v.hash !== 'string' || typeof v.salt !== 'string' || !v.hash)) return null;
+    return { on: true, mode, salt: v.salt || '', hash: v.hash || '', bio: mode !== 'pin' };
   } catch {
     // ignore
   }
   return null;
 }
 
-export async function setEntryPin(pin: string, bio: boolean): Promise<void> {
+export async function setEntryPin(pin: string, mode: 'pin' | 'both'): Promise<void> {
   const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
-  const lock: EntryLock = { on: true, salt, hash: await hashPin(pin, salt), bio };
+  const lock: EntryLock = { on: true, mode, salt, hash: await hashPin(pin, salt), bio: mode === 'both' };
   localStorage.setItem(KEY, JSON.stringify(lock));
 }
 
-export function setEntryBio(bio: boolean): void {
+/** Switch mode; a PIN is needed for 'pin'/'both' (kept if one is already saved). */
+export function setEntryMode(mode: LockMode): boolean {
   const l = loadEntryLock();
-  if (l) localStorage.setItem(KEY, JSON.stringify({ ...l, bio }));
+  if (mode !== 'bio' && !l?.hash) return false;
+  localStorage.setItem(KEY, JSON.stringify({ on: true, mode, salt: l?.salt || '', hash: l?.hash || '', bio: mode !== 'pin' }));
+  return true;
 }
 
 export function clearEntryLock(): void {
