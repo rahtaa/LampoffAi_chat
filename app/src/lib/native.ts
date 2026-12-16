@@ -92,15 +92,19 @@ export function pushToken(): string | null {
 export async function registerPush(relayUrl: string, topic: string): Promise<void> {
   const token = pushToken();
   if (!token) return;
+  // Register again every few hours: the server drops a registration when Apple rejects a
+  // token once, and a flag that never expires kept such a phone unregistered for good.
   const flag = `lampoff_push_reg_${topic}`;
-  if (localStorage.getItem(flag) === token) return;
+  const [savedToken, savedAt] = (localStorage.getItem(flag) || '').split('|');
+  if (savedToken === token && Date.now() - Number(savedAt || 0) < 6 * 3600 * 1000) return;
   try {
     const r = await fetch(`${relayUrl}/t/${encodeURIComponent(topic)}/push`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ pid: pushPid(), token }),
     });
-    if (r.ok) localStorage.setItem(flag, token);
+    console.info('[lampoff] push register', r.status);
+    if (r.ok) localStorage.setItem(flag, `${token}|${Date.now()}`);
   } catch {
     // try again next time
   }
