@@ -121,3 +121,7 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 - Dikkat: derleme başarısız olursa `devicectl install` eski `build/` çıktısını kurar; kurmadan önce sürümü kontrol edin.
 - 16 Ara (sonra): Xcode'da açık hesap Melis'in takımı **JAFD96KSK7**; 57BWSJ7692 artık yok. Kullanıcı onayıyla eski uygulama silindi (eşleşme sıfırlandı), 2.16 JAFD96KSK7 ile push yetkili (aps-environment development) kuruldu. Bundan sonra derleme: `DEVELOPMENT_TEAM=JAFD96KSK7 -allowProvisioningUpdates`.
 - Bildirimin gerçekten gelmesi için Worker'a JAFD96KSK7 takımının APNs anahtarı girilmeli (henüz yok): developer.apple.com → Keys → APNs anahtarı (.p8), sonra `wrangler secret put APNS_KEY` / `APNS_KEY_ID` / `APNS_TEAM_ID` (=JAFD96KSK7) ve geliştirici derlemesi için `APNS_SANDBOX=1`.
+
+## 2.20 iPhone ve APNs (16 Ara, Mac)
+- 2.20 (400) Mac'te ilk kez derlendi: 2.18-2.20 Swift kodu (BioAuth, FaceDownWatcher, IconSwitcher) düzeltme gerektirmeden derlendi. İmza takımı JAFD96KSK7 (Xcode'da Melis'in hesabı), aps-environment development. Simülatörde gizli giriş, Oda Ayarları ve simge değiştirme (Hesap Makinesi) çalıştı. Face ID ve ters çevirme gerçek telefonda denenmeli.
+- APNs Worker secret'ları girildi (deploy YAPILMADI, worker.js'e dokunulmadı): APNS_KEY (AuthKey_W4348PJ53Q.p8), APNS_KEY_ID=W4348PJ53Q, APNS_TEAM_ID=JAFD96KSK7, APNS_SANDBOX=1 (Xcode'dan kurulan geliştirici derlemesi için; TestFlight/App Store'da silinmeli). Kontrol: sahte token ile `POST /t/<konu>/push` -> `{"ok":true,"apns":true}` (sahte kayıt sonra silindi).
