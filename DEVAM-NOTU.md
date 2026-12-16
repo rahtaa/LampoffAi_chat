@@ -125,3 +125,4 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 ## 2.20 iPhone ve APNs (16 Ara, Mac)
 - 2.20 (400) Mac'te ilk kez derlendi: 2.18-2.20 Swift kodu (BioAuth, FaceDownWatcher, IconSwitcher) düzeltme gerektirmeden derlendi. İmza takımı JAFD96KSK7 (Xcode'da Melis'in hesabı), aps-environment development. Simülatörde gizli giriş, Oda Ayarları ve simge değiştirme (Hesap Makinesi) çalıştı. Face ID ve ters çevirme gerçek telefonda denenmeli.
 - APNs Worker secret'ları girildi (deploy YAPILMADI, worker.js'e dokunulmadı): APNS_KEY (AuthKey_W4348PJ53Q.p8), APNS_KEY_ID=W4348PJ53Q, APNS_TEAM_ID=JAFD96KSK7, APNS_SANDBOX=1 (Xcode'dan kurulan geliştirici derlemesi için; TestFlight/App Store'da silinmeli). Kontrol: sahte token ile `POST /t/<konu>/push` -> `{"ok":true,"apns":true}` (sahte kayıt sonra silindi).
+- 16 Ara: 2.21 (410) JAFD96KSK7 ile derlenip telefona kuruldu (bildirim yetkili).
