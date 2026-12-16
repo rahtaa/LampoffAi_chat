@@ -3214,7 +3214,13 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
           data-no-hide="true"
           role="dialog"
           aria-label="Resim"
-          onClick={() => setFullView(false)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setFullView(false);
+          }}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/95 p-2"
           style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 8px)', paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 8px)' }}
         >
