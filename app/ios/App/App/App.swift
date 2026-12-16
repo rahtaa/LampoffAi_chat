@@ -330,6 +330,7 @@ struct CapacitorApp: App {
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
                     PushBridge.inject()
+                    if #available(iOS 17.2, *) { LampLive.endAll() }
                     ScreenCaptureWatcher.inject()
                     LiveLocation.shared.install()
                     BioAuth.shared.install()

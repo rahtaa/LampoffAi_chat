@@ -529,7 +529,18 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           ...(hidden ? { b: 'hide' } : {}),
         };
         const envelope = await encryptPayload(creds.aesKey, payload);
-        await publishEncryptedMessage(creds.topicId, envelope);
+        // Reactions, pins, edits and deletes must arrive: retry a few times on a weak network.
+        // Typing / presence / seen stay best-effort.
+        const tries = ['react', 'pin', 'del', 'edit'].includes(type) ? 4 : 1;
+        for (let i = 0; i < tries; i++) {
+          try {
+            await publishEncryptedMessage(creds.topicId, envelope);
+            break;
+          } catch (err) {
+            if (i === tries - 1) throw err;
+            await new Promise((r) => window.setTimeout(r, 1500 * (i + 1)));
+          }
+        }
       } catch {
         // Control signals are best-effort
       }

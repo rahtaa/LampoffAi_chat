@@ -89,22 +89,29 @@ export function pushToken(): string | null {
 }
 
 /** Register this iPhone for closed-app tips on one channel (once per token and channel). */
+/** iPhone 17.2+: Live Activity push-to-start token, for the short lamp glow on the island. */
+function laToken(): string {
+  const t = (window as unknown as { lpLaToken?: string }).lpLaToken;
+  return typeof t === 'string' && /^[0-9a-f]{32,200}$/i.test(t) ? t : '';
+}
+
 export async function registerPush(relayUrl: string, topic: string): Promise<void> {
   const token = pushToken();
   if (!token) return;
+  const la = laToken();
   // Register again every few hours: the server drops a registration when Apple rejects a
   // token once, and a flag that never expires kept such a phone unregistered for good.
   const flag = `lampoff_push_reg_${topic}`;
   const [savedToken, savedAt] = (localStorage.getItem(flag) || '').split('|');
-  if (savedToken === token && Date.now() - Number(savedAt || 0) < 6 * 3600 * 1000) return;
+  if (savedToken === token + la && Date.now() - Number(savedAt || 0) < 6 * 3600 * 1000) return;
   try {
     const r = await fetch(`${relayUrl}/t/${encodeURIComponent(topic)}/push`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ pid: pushPid(), token }),
+      body: JSON.stringify({ pid: pushPid(), token, ...(la ? { la } : {}) }),
     });
     console.info('[lampoff] push register', r.status);
-    if (r.ok) localStorage.setItem(flag, `${token}|${Date.now()}`);
+    if (r.ok) localStorage.setItem(flag, `${token}${la}|${Date.now()}`);
   } catch {
     // try again next time
   }

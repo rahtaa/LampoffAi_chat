@@ -49,6 +49,8 @@ export class Oda extends DurableObject {
     this.sql.exec('CREATE INDEX IF NOT EXISTS m_t ON m(t)');
     // iPhone bildirim kayıtları: cihaz kimliği (rastgele) -> APNs cihaz anahtarı
     this.sql.exec('CREATE TABLE IF NOT EXISTS p (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
+    // la: iPhone 17.2+ canlı etkinlik başlatma anahtarı (lamba için kısa sarı ışık)
+    try { this.sql.exec('ALTER TABLE p ADD COLUMN la TEXT'); } catch { /* zaten var */ }
     this.sonBildirim = new Map();
   }
 
@@ -57,13 +59,22 @@ export class Oda extends DurableObject {
   bildir(ipucu, gonderen) {
     if (!['m', 'l', 'c'].includes(ipucu) || !this.env.APNS_KEY) return;
     const simdi = Date.now();
-    const kayitlar = this.sql.exec('SELECT pid, token FROM p').toArray();
+    const kayitlar = this.sql.exec('SELECT pid, token, la FROM p').toArray();
     for (const k of kayitlar) {
       if (k.pid === gonderen) continue;
       const anahtar = `${k.pid}:${ipucu}`;
       // mesajlarda en çok 30 saniyede bir bildirim (art arda yağmasın)
       if (ipucu === 'm' && simdi - (this.sonBildirim.get(anahtar) || 0) < 30000) continue;
       this.sonBildirim.set(anahtar, simdi);
+      if (ipucu === 'l' && k.la) {
+        // Lamba: Dynamic Island / kilit ekranında kısa sarı ışık; olmazsa normal bildirim.
+        this.ctx.waitUntil(apnsLamba(this.env, k.la).then((durum) => {
+          if (durum === 200) return;
+          if (durum === 410 || durum === 400) this.sql.exec('UPDATE p SET la = NULL WHERE pid = ?', k.pid);
+          return apnsGonder(this.env, k.token, ipucu);
+        }).catch(() => {}));
+        continue;
+      }
       this.ctx.waitUntil(apnsGonder(this.env, k.token, ipucu).then((durum) => {
         if (durum === 410 || durum === 400) this.sql.exec('DELETE FROM p WHERE pid = ?', k.pid);
       }).catch(() => {}));
@@ -75,14 +86,15 @@ export class Oda extends DurableObject {
     try { veri = await req.json(); } catch { return json({ error: 'Geçersiz' }, 400); }
     const pid = String(veri?.pid || '');
     const token = String(veri?.token || '');
-    if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (token && !/^[0-9a-fA-F]{32,200}$/.test(token))) {
+    const la = String(veri?.la || '');
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (token && !/^[0-9a-fA-F]{32,200}$/.test(token)) || (la && !/^[0-9a-fA-F]{32,200}$/.test(la))) {
       return json({ error: 'Geçersiz' }, 400);
     }
     if (!token) {
       this.sql.exec('DELETE FROM p WHERE pid = ?', pid);
       return json({ ok: true });
     }
-    this.sql.exec('INSERT OR REPLACE INTO p (pid, token, t) VALUES (?, ?, ?)', pid, token, Date.now());
+    this.sql.exec('INSERT OR REPLACE INTO p (pid, token, t, la) VALUES (?, ?, ?, ?)', pid, token, Date.now(), la || null);
     // aynı anahtar başka kimlikle kayıtlıysa eskisini sil; en çok 10 cihaz
     this.sql.exec('DELETE FROM p WHERE token = ? AND pid != ?', token, pid);
     this.sql.exec('DELETE FROM p WHERE pid NOT IN (SELECT pid FROM p ORDER BY t DESC LIMIT 10)');
@@ -230,6 +242,34 @@ async function apnsGonder(env, token, ipucu) {
       'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
     },
     body: JSON.stringify({ aps, lp: ipucu }),
+  });
+  return r.status;
+}
+
+// iPhone canlı etkinlik (Live Activity) başlatma: lambaya basınca adada/kilit ekranında
+// lamba simgesi olmayan kısa sarı bir ışık. Uygulama birkaç saniye sonra kendisi kapatır.
+async function apnsLamba(env, la) {
+  const simdi = Math.floor(Date.now() / 1000);
+  const aps = {
+    timestamp: simdi,
+    event: 'start',
+    'content-state': { g: 1 },
+    'attributes-type': 'LampAttributes',
+    attributes: {},
+    'stale-date': simdi + 15,
+    alert: { title: 'Lampoff AI', body: '✨' },
+  };
+  const sunucu = env.APNS_URL || (env.APNS_SANDBOX === '1' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com');
+  const r = await fetch(`${sunucu}/3/device/${la}`, {
+    method: 'POST',
+    headers: {
+      authorization: `bearer ${await apnsAnahtari(env)}`,
+      'apns-topic': `${env.APNS_TOPIC || 'com.gulcebi.lampoffai'}.push-type.liveactivity`,
+      'apns-push-type': 'liveactivity',
+      'apns-priority': '10',
+      'apns-expiration': String(simdi + 60),
+    },
+    body: JSON.stringify({ aps }),
   });
   return r.status;
 }
