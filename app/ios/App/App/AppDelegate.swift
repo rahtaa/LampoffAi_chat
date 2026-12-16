@@ -8,9 +8,18 @@ enum PushBridge {
     static var token: String?
 
     static func inject() {
+        guard token != nil else { return }
+        // The token often arrives before the page has finished loading, and a page load wipes
+        // window.lpPushToken. Hand it over again a few times so the page always gets it.
+        for delay in [0.0, 1.5, 4.0, 10.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { send() }
+        }
+    }
+
+    private static func send() {
         guard let t = token else { return }
         CapacitorView.current?.webView?.evaluateJavaScript(
-            "window.lpPushToken='\(t)';window.dispatchEvent(new Event('lp-pushtoken'))",
+            "if(window.lpPushToken!=='\(t)'){window.lpPushToken='\(t)';window.dispatchEvent(new Event('lp-pushtoken'))}",
             completionHandler: nil
         )
     }
