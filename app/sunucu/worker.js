@@ -217,7 +217,7 @@ async function apnsAnahtari(env) {
 async function apnsGonder(env, token, ipucu) {
   const metin = ipucu === 'l' ? '💡' : ipucu === 'c' ? 'Sesli asistan seni bekliyor.' : IPUCLARI[Math.floor(Math.random() * IPUCLARI.length)];
   const aps = { alert: { title: 'Lampoff AI', body: metin }, 'thread-id': 'lampoff' };
-  if (ipucu !== 'l') aps.sound = 'default';
+  aps.sound = 'default'; // lamp too: on iPhone the buzz comes with the sound
   const sunucu = env.APNS_URL || (env.APNS_SANDBOX === '1' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com');
   const r = await fetch(`${sunucu}/3/device/${token}`, {
     method: 'POST',

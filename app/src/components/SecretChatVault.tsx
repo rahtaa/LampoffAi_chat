@@ -103,7 +103,7 @@ import { PlatformGuideTab } from './PlatformGuideTab';
 import { CurtainReason, PrivacyCurtainOverlay } from './PrivacyCurtainOverlay';
 import { useSecretVoiceCall } from '../hooks/useSecretVoiceCall';
 import { playLampOnEffect, playTickTick, unlockLampAudio } from '../lib/lampSound';
-import { nativeLiveLoc, notifyCover } from '../lib/native';
+import { buzz, nativeLiveLoc, notifyCover } from '../lib/native';
 import { RELAY_URL } from '../lib/config';
 import { describeCallLog, encodeCallLog, parseCallLog } from '../lib/callLog';
 import { distanceM, encodeLocMessage, geoError, getPosition, LocShare, parseLocMessage } from '../lib/location';
@@ -624,9 +624,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         seenEventIdsRef.current.add(decrypted.id);
         if (!isSelf && !isHistoricalSync && now - decrypted.ts < 20000) {
           playLampOnEffect();
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate([35, 55, 35]);
-          }
+          buzz([60, 80, 60]);
           if (!isVisibleRef.current && document.visibilityState === 'visible') {
             // On the AI screen: the same warm glow over the whole app.
             window.dispatchEvent(new Event('lp-lamp'));
