@@ -7,11 +7,14 @@ import { CoverAIChat } from './components/CoverAIChat';
 import { SecretChatVault, SecretChatVaultHandle } from './components/SecretChatVault';
 import { loadThemePreference, saveThemePreference } from './lib/storage';
 import { isScreenCaptured } from './lib/native';
+import { EntryLockScreen } from './components/EntryLockScreen';
+import { flipHideEnabled, loadEntryLock } from './lib/appLock';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
   const [secretOpen, setSecretOpen] = useState(false);
   const [hasActiveCall, setHasActiveCall] = useState(false);
+  const [locking, setLocking] = useState(false);
 
   const vaultRef = useRef<SecretChatVaultHandle | null>(null);
 
@@ -36,6 +39,7 @@ export default function App() {
       const until = (window as unknown as { lpPickingUntil?: number }).lpPickingUntil || 0;
       if (Date.now() < until) return;
       setSecretOpen(false);
+      setLocking(false);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') backToCover();
@@ -61,6 +65,41 @@ export default function App() {
   useEffect(() => {
     if (secretOpen && screenCaptured) setSecretOpen(false);
   }, [secretOpen, screenCaptured]);
+
+  // Panic: phone turned face down (screen to the table) -> straight back to the AI screen.
+  // Android/desktop browsers: deviceorientation; the iPhone app sends 'lp-facedown' itself.
+  useEffect(() => {
+    if (!secretOpen && !locking) return;
+    if (!flipHideEnabled()) return;
+    const hide = () => {
+      setSecretOpen(false);
+      setLocking(false);
+    };
+    let downSince = 0;
+    const onOrient = (e: DeviceOrientationEvent) => {
+      const b = e.beta;
+      const g = e.gamma;
+      if (b === null || g === null) return;
+      const down = Math.abs(b) > 150 && Math.abs(g) < 35;
+      if (!down) {
+        downSince = 0;
+        return;
+      }
+      if (!downSince) downSince = Date.now();
+      else if (Date.now() - downSince > 400) hide();
+    };
+    window.addEventListener('deviceorientation', onOrient);
+    window.addEventListener('lp-facedown', hide);
+    return () => {
+      window.removeEventListener('deviceorientation', onOrient);
+      window.removeEventListener('lp-facedown', hide);
+    };
+  }, [secretOpen, locking]);
+
+  const openSecret = useCallback(() => {
+    if (loadEntryLock()) setLocking(true);
+    else setSecretOpen(true);
+  }, []);
 
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -95,11 +134,20 @@ export default function App() {
           className="animate-lamp-glow pointer-events-none fixed inset-0 z-[60] bg-[radial-gradient(ellipse_at_top,_rgba(253,214,90,0.55),_rgba(255,190,60,0.18)_45%,_transparent_78%)]"
         />
       )}
+      {locking && !secretOpen && (
+        <EntryLockScreen
+          onUnlock={() => {
+            setLocking(false);
+            setSecretOpen(true);
+          }}
+          onCancel={() => setLocking(false)}
+        />
+      )}
       {!secretOpen && (
         <CoverAIChat
           theme={theme}
           onToggleTheme={handleToggleTheme}
-          onOpenSecret={() => setSecretOpen(true)}
+          onOpenSecret={openSecret}
           onStealthHangup={handleStealthHangup}
           onStealthToggleMute={handleStealthToggleMute}
         />

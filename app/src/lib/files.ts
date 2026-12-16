@@ -15,6 +15,8 @@ export interface FileMeta {
   size: number;
   mime: string;
   n: number; // number of pieces
+  d?: number; // voice message length in ms
+  vo?: number; // 1 = voice message (shown as a player)
 }
 
 const b64url = (buf: ArrayBuffer | Uint8Array): string => {

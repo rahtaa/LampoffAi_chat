@@ -49,7 +49,7 @@ npm run build
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-100">
-              Bağlantı testi <span className="font-mono text-[11px] font-normal text-slate-500">· sürüm 2.17</span>
+              Bağlantı testi <span className="font-mono text-[11px] font-normal text-slate-500">· sürüm 2.18</span>
             </h3>
             <p className="mt-1 text-xs text-slate-400">
               Bu cihaz mesaj sunucularına ulaşabiliyor mu, kontrol eder.

@@ -2,6 +2,8 @@ import SwiftUI
 import Capacitor
 import CallKit
 import CoreLocation
+import CoreMotion
+import LocalAuthentication
 import CryptoKit
 import WebKit
 
@@ -167,6 +169,100 @@ final class LiveLocation: NSObject, CLLocationManagerDelegate, WKScriptMessageHa
     }
 }
 
+/// Entry lock: Face ID / Touch ID (or the phone's own code) for the private room.
+/// The page calls window.webkit.messageHandlers.lpBio.postMessage({op, id}) and gets the
+/// answer as an 'lp-bio' event. Nothing about the result is stored here.
+final class BioAuth: NSObject, WKScriptMessageHandler {
+    static let shared = BioAuth()
+    private var installed = false
+
+    func install(retries: Int = 10) {
+        guard !installed else { return }
+        guard let web = CapacitorView.current?.webView else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.install(retries: retries - 1) }
+            }
+            return
+        }
+        installed = true
+        web.configuration.userContentController.add(self, name: "lpBio")
+    }
+
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let obj = message.body as? [String: Any],
+              let op = obj["op"] as? String,
+              let id = obj["id"] as? String else { return }
+        let ctx = LAContext()
+        let canAny = ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        if op == "check" {
+            var kind = canAny ? "code" : "none"
+            if ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) {
+                switch ctx.biometryType {
+                case .faceID: kind = "face"
+                case .touchID: kind = "touch"
+                default: kind = "bio"
+                }
+            }
+            reply(id, kind)
+            return
+        }
+        guard canAny else { reply(id, "unavailable"); return }
+        ctx.localizedFallbackTitle = "Telefon şifresi"
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Devam etmek için doğrula") { ok, error in
+            var r = ok ? "ok" : "fail"
+            if !ok, let code = (error as? LAError)?.code,
+               code == .userCancel || code == .appCancel || code == .systemCancel {
+                r = "cancel"
+            }
+            DispatchQueue.main.async { self.reply(id, r) }
+        }
+    }
+
+    private func reply(_ id: String, _ r: String) {
+        let safeId = String(id.filter { $0.isLetter || $0.isNumber }.prefix(32))
+        CapacitorView.current?.webView?.evaluateJavaScript(
+            "window.dispatchEvent(new CustomEvent('lp-bio',{detail:{id:'\(safeId)',r:'\(r)'}}))",
+            completionHandler: nil
+        )
+    }
+}
+
+/// Panic move: phone turned face down (screen to the table) -> the page goes back to the AI screen.
+final class FaceDownWatcher {
+    static let shared = FaceDownWatcher()
+    private let motion = CMMotionManager()
+    private var downSince: Date?
+    private var sent = false
+
+    func start() {
+        guard motion.isAccelerometerAvailable, !motion.isAccelerometerActive else { return }
+        motion.accelerometerUpdateInterval = 0.2
+        motion.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+            guard let self = self, let a = data?.acceleration else { return }
+            // Face up z is about -1 g, face down about +1 g.
+            if a.z > 0.8 {
+                if self.downSince == nil { self.downSince = Date() }
+                if !self.sent, let since = self.downSince, Date().timeIntervalSince(since) > 0.4 {
+                    self.sent = true
+                    CapacitorView.current?.webView?.evaluateJavaScript(
+                        "window.dispatchEvent(new Event('lp-facedown'))",
+                        completionHandler: nil
+                    )
+                }
+            } else {
+                self.downSince = nil
+                self.sent = false
+            }
+        }
+    }
+
+    func stop() {
+        motion.stopAccelerometerUpdates()
+        downSince = nil
+        sent = false
+    }
+}
+
 @main
 struct CapacitorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -200,8 +296,11 @@ struct CapacitorApp: App {
                     PushBridge.inject()
                     ScreenCaptureWatcher.inject()
                     LiveLocation.shared.install()
+                    BioAuth.shared.install()
+                    FaceDownWatcher.shared.start()
                 }
                 if phase == .background {
+                    FaceDownWatcher.shared.stop()
                     // The page switches back to the AI screen.
                     CapacitorView.current?.webView?.evaluateJavaScript(
                         "window.dispatchEvent(new Event('lp-background'))",

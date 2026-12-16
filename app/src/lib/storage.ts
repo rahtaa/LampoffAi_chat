@@ -15,7 +15,8 @@ export interface SecretMessageItem {
   body: string;
   timestamp: number;
   isOwn: boolean;
-  status?: 'sending' | 'sent' | 'failed' | 'delivered';
+  status?: 'sending' | 'sent' | 'failed' | 'delivered' | 'seen';
+  seenSent?: boolean; // peer message: we already told the sender we saw it
   lastError?: string; // why the last send attempt failed (own messages)
   lastPublishedAt?: number; // unix ms of the last successful publish (own messages)
   kind?: 'msg' | 'pulse';

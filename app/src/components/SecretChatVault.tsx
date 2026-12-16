@@ -42,6 +42,10 @@ import {
   X,
   MapPin,
   CornerUpLeft,
+  Copy,
+  Play,
+  Pause,
+  Square,
 } from 'lucide-react';
 import {
   ChannelConfig,
@@ -97,6 +101,9 @@ import { RELAY_URL } from '../lib/config';
 import { describeCallLog, encodeCallLog, parseCallLog } from '../lib/callLog';
 import { distanceM, encodeLocMessage, geoError, getPosition, LocShare, parseLocMessage } from '../lib/location';
 import { LocationCard } from './LocationCard';
+import { VoiceCard } from './VoiceCard';
+import { EntryLockSettings } from './EntryLockSettings';
+import { formatDuration, startVoiceRecording, voiceFileName, voiceSupported, VoiceRecording } from '../lib/voice';
 
 export interface SecretChatVaultHandle {
   hangupCall: () => Promise<void>;
@@ -111,7 +118,7 @@ interface SecretChatVaultProps {
 
 type VaultTab = 'chat' | 'connect' | 'guide';
 
-const REACTION_OPTIONS = ['♥', '👍', '👀', '🔥'];
+const REACTION_OPTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 function formatAutoPurgeLabel(minutes: number): string {
   if (minutes <= 0) return 'Kapalı';
@@ -146,7 +153,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
 
-  const [peerTyping, setPeerTyping] = useState<{ alias: string; until: number } | null>(null);
+  const [peerTyping, setPeerTyping] = useState<{ alias: string; until: number; rec?: boolean } | null>(null);
   const [peerOnline, setPeerOnline] = useState<{ alias: string; until: number } | null>(null);
   const [firstOnlineEffectMsgId, setFirstOnlineEffectMsgId] = useState<string | null>(null);
   const [lampFlashKey, setLampFlashKey] = useState<number>(0);
@@ -520,7 +527,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             wasPeerOnlineRef.current = true;
             awaitingFirstMsgOnOnlineRef.current = true;
           }
-          setPeerTyping({ alias: decrypted.n || 'Arkadaş', until: now + 5500 });
+          setPeerTyping({ alias: decrypted.n || 'Arkadaş', until: now + 5500, rec: decrypted.b === 'rec' });
           setPeerOnline({ alias: decrypted.n || 'Arkadaş', until: now + 120000 });
         }
         return;
@@ -585,6 +592,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       }
 
       if (decrypted.t === 'react' && decrypted.targetId && decrypted.reaction) {
+        // Our own reaction coming back from the server is already applied (it toggles).
+        if (isSelf) return;
         if (seenEventIdsRef.current.has(decrypted.id)) return;
         seenEventIdsRef.current.add(decrypted.id);
         setMessages((prev) => {
@@ -674,6 +683,33 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         return;
       }
 
+      if (decrypted.t === 'seen') {
+        if (isSelf) return;
+        let ids: string[] = [];
+        try {
+          const parsed = JSON.parse(decrypted.b);
+          if (Array.isArray(parsed)) ids = parsed.filter((x): x is string => typeof x === 'string');
+        } catch {
+          // ignore malformed
+        }
+        if (ids.length === 0) return;
+        const idSet = new Set(ids);
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.isOwn && idSet.has(m.id) && m.status !== 'seen') {
+              changed = true;
+              return { ...m, status: 'seen' as const };
+            }
+            return m;
+          });
+          if (!changed) return prev;
+          saveTopicMessages(creds.topicId, next);
+          return next;
+        });
+        return;
+      }
+
       if (decrypted.t === 'ack') {
         if (isSelf) return;
         let ids: string[] = [];
@@ -688,7 +724,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         setMessages((prev) => {
           let changed = false;
           const next = prev.map((m) => {
-            if (m.isOwn && idSet.has(m.id) && m.status !== 'delivered') {
+            if (m.isOwn && idSet.has(m.id) && m.status !== 'delivered' && m.status !== 'seen') {
               changed = true;
               return { ...m, status: 'delivered' as const };
             }
@@ -1098,6 +1134,30 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   };
 
 
+  // "Görüldü": tell the sender once their messages were actually on screen here
+  // (room open, chat tab, app in front). Only ids travel, inside the encrypted channel.
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState === 'visible');
+  useEffect(() => {
+    const on = () => setPageVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, []);
+  useEffect(() => {
+    if (!isVisible || !pageVisible || activeTab !== 'chat' || !credentials) return;
+    const unseen = messages.filter((m) => !m.isOwn && !m.seenSent && !m.deleted && m.kind !== 'pulse');
+    if (unseen.length === 0) return;
+    const t = window.setTimeout(() => {
+      const ids = new Set(unseen.map((m) => m.id));
+      void sendControlEvent(credentials, 'seen', { b: JSON.stringify(unseen.slice(-120).map((m) => m.id)) });
+      setMessages((prev) => {
+        const next = prev.map((m) => (ids.has(m.id) ? { ...m, seenSent: true } : m));
+        saveTopicMessages(credentials.topicId, next);
+        return next;
+      });
+    }, 800);
+    return () => window.clearTimeout(t);
+  }, [messages, isVisible, pageVisible, activeTab, credentials, sendControlEvent]);
+
   const handleDraftChange = (val: string) => {
     setDraft(val);
     if (credentials && val.trim().length > 0) {
@@ -1177,6 +1237,13 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const [replyingTo, setReplyingTo] = useState<{ id: string; n: string; x: string } | null>(null);
   const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
   const swipeRef = useRef<{ id: string; x0: number; y0: number; dx: number; locked: 'h' | 'v' | null } | null>(null);
+  // Long press on a message opens the reaction bar (like WhatsApp).
+  const longPressRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const clearLongPress = () => {
+    if (longPressRef.current !== null) window.clearTimeout(longPressRef.current);
+    longPressRef.current = null;
+  };
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const replySnippet = (msg: SecretMessageItem): string => {
@@ -1186,7 +1253,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     const loc = parseLocMessage(msg.body);
     if (loc) return loc.live ? '📍 Canlı konum' : '📍 Konum';
     const file = parseFileMessage(msg.body);
-    if (file) return `📎 ${file.name}`;
+    if (file) return file.vo ? `🎤 Sesli mesaj${file.d ? ` (${formatDuration(file.d)})` : ''}` : `📎 ${file.name}`;
     return msg.body.replace(/\s+/g, ' ').slice(0, 140);
   };
 
@@ -1220,6 +1287,22 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       if (msg.deleted || editingId) return;
       const t = e.touches[0];
       swipeRef.current = { id: msg.id, x0: t.clientX, y0: t.clientY, dx: 0, locked: null };
+      clearLongPress();
+      longPressFiredRef.current = false;
+      if (e.touches.length === 1 && !(e.target as HTMLElement).closest('button, a, audio, input, textarea')) {
+        longPressRef.current = window.setTimeout(() => {
+          longPressRef.current = null;
+          longPressFiredRef.current = true;
+          swipeRef.current = null;
+          setSwipe(null);
+          try {
+            navigator.vibrate?.(15);
+          } catch {
+            // ignore
+          }
+          setReactingMessageId(msg.id);
+        }, 450);
+      }
     },
     onTouchMove: (e: React.TouchEvent) => {
       const s = swipeRef.current;
@@ -1229,13 +1312,25 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       const dy = t.clientY - s.y0;
       if (!s.locked) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        clearLongPress();
         s.locked = Math.abs(dx) > Math.abs(dy) * 1.3 && dx > 0 ? 'h' : 'v';
       }
       if (s.locked !== 'h') return;
       s.dx = Math.max(0, Math.min(dx, 90));
       setSwipe({ id: msg.id, dx: s.dx });
     },
-    onTouchEnd: () => {
+    onContextMenu: (e: React.MouseEvent) => {
+      if (msg.deleted || (e.target as HTMLElement).closest('a, audio, input, textarea')) return;
+      e.preventDefault();
+      setReactingMessageId(msg.id);
+    },
+    onTouchEnd: (e: React.TouchEvent) => {
+      clearLongPress();
+      // The finger lifting after a long press must not "click" the reaction bar's backdrop.
+      if (longPressFiredRef.current) {
+        longPressFiredRef.current = false;
+        if (e.cancelable) e.preventDefault();
+      }
       const s = swipeRef.current;
       swipeRef.current = null;
       setSwipe(null);
@@ -1510,6 +1605,114 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       setUploadState(null);
     }
   };
+
+  // --- Voice messages: hold the mic, slide left to cancel, let go to send ---
+  const recRef = useRef<{ rec: VoiceRecording | null; x0: number; cancelled: boolean; released: boolean } | null>(null);
+  const [recUi, setRecUi] = useState<{ ms: number; level: number; cancelHint: boolean } | null>(null);
+  useEffect(() => {
+    if (!recUi) return;
+    const t = window.setInterval(() => {
+      const r = recRef.current?.rec;
+      if (!r) return;
+      setRecUi((u) => (u ? { ...u, ms: Date.now() - r.startedAt, level: r.level() } : u));
+    }, 120);
+    const typing = window.setInterval(() => {
+      if (credentials) void sendControlEvent(credentials, 'typing', { b: 'rec' });
+    }, 4000);
+    if (credentials) void sendControlEvent(credentials, 'typing', { b: 'rec' });
+    return () => {
+      window.clearInterval(t);
+      window.clearInterval(typing);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!recUi]);
+
+  const finishRecording = async (send: boolean) => {
+    const st = recRef.current;
+    if (!st) return;
+    st.released = true;
+    if (!st.rec) return; // still waiting for the microphone; handled when it opens
+    recRef.current = null;
+    setRecUi(null);
+    if (!send || st.cancelled) {
+      st.rec.cancel();
+      return;
+    }
+    const out = await st.rec.stop();
+    if (!out) {
+      setErrorBanner('Sesli mesaj için mikrofon düğmesini basılı tut.');
+      return;
+    }
+    if (!credentials) return;
+    const name = voiceFileName(out.blob.type);
+    setUploadState({ name: 'Sesli mesaj', progress: 0 });
+    try {
+      const meta = await uploadEncryptedFile(new File([out.blob], name, { type: out.blob.type }), (f) =>
+        setUploadState({ name: 'Sesli mesaj', progress: f })
+      );
+      await handleSendSecretMessage(encodeFileMessage({ ...meta, d: out.ms, vo: 1 }));
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Sesli mesaj gönderilemedi.');
+    } finally {
+      setUploadState(null);
+    }
+  };
+
+  const onMicDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!credentials || uploadState || recRef.current) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    setErrorBanner(null);
+    const st = { rec: null as VoiceRecording | null, x0: e.clientX, cancelled: false, released: false };
+    recRef.current = st;
+    startVoiceRecording()
+      .then((rec) => {
+        st.rec = rec;
+        if (st.released) {
+          // Let go before the microphone opened (first-time permission): nothing to send.
+          rec.cancel();
+          if (recRef.current === st) recRef.current = null;
+          setErrorBanner('Sesli mesaj için mikrofon düğmesini basılı tut.');
+          return;
+        }
+        try {
+          navigator.vibrate?.(20);
+        } catch {
+          // ignore
+        }
+        setRecUi({ ms: 0, level: 0, cancelHint: false });
+      })
+      .catch((err: unknown) => {
+        if (recRef.current === st) recRef.current = null;
+        setErrorBanner(err instanceof Error ? err.message : 'Mikrofon açılamadı.');
+      });
+  };
+
+  const onMicMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const st = recRef.current;
+    if (!st || st.released) return;
+    const dx = e.clientX - st.x0;
+    const cancel = dx < -90;
+    if (cancel && !st.cancelled) {
+      st.cancelled = true;
+      void finishRecording(false);
+      return;
+    }
+    setRecUi((u) => (u && u.cancelHint !== dx < -30 ? { ...u, cancelHint: dx < -30 } : u));
+  };
+
+  // Leaving the room (AI screen, background) throws an unfinished recording away.
+  useEffect(() => {
+    if (!isVisible && recRef.current) {
+      recRef.current.cancelled = true;
+      void finishRecording(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isVisible]);
 
   const handleSendSecretMessage = async (bodyOverride?: string) => {
     const body = bodyOverride ?? draft.trim();
@@ -2169,7 +2372,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 <span aria-hidden="true">·</span>
                 {peerTyping ? (
                   <span className="font-medium text-slate-200">
-                    {peerTyping.alias} yazıyor...
+                    {peerTyping.alias} {peerTyping.rec ? 'ses kaydediyor...' : 'yazıyor...'}
                   </span>
                 ) : peerOnline ? (
                   <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300/95">
@@ -2293,7 +2496,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       <div
                         data-no-hide="true"
                         style={swipe?.id === msg.id ? { transform: `translateX(${swipe.dx}px)` } : { transition: 'transform 150ms' }}
-                        className={`select-text group relative max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed sm:max-w-[75%] ${
+                        className={`select-text [@media(pointer:coarse)]:select-none [-webkit-touch-callout:none] group relative max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed sm:max-w-[75%] ${
                           isFirstArrival ? 'animate-first-msg overflow-hidden' : ''
                         } ${
                           msg.isOwn
@@ -2342,6 +2545,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           {msg.isOwn && msg.status === 'sent' && <span>· Gönderildi</span>}
                           {msg.isOwn && msg.status === 'delivered' && (
                             <span className="text-emerald-400/90">· İletildi</span>
+                          )}
+                          {msg.isOwn && msg.status === 'seen' && (
+                            <span className="font-medium text-sky-400">· Görüldü</span>
                           )}
                           {msg.status === 'failed' && (
                             <span className="inline-flex items-center gap-1.5 text-rose-400">
@@ -2394,7 +2600,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                             );
                           }
                           const fileMeta = parseFileMessage(msg.body);
-                          return fileMeta ? (
+                          return fileMeta?.vo ? (
+                            <VoiceCard meta={fileMeta} isOwn={msg.isOwn} onError={(m) => setErrorBanner(m)} />
+                          ) : fileMeta ? (
                             <FileCard meta={fileMeta} onError={(m) => setErrorBanner(m)} />
                           ) : (
                             <div className="whitespace-pre-wrap break-words">
@@ -2409,9 +2617,18 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
                         <div className="mt-1.5 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1 text-xs">
-                            {reactionValues.map((emoji, idx) => (
-                              <span key={`${msg.id}-r-${idx}`}>{emoji}</span>
-                            ))}
+                            {reactionValues.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setReactingMessageId(msg.id)}
+                                className="inline-flex items-center gap-0.5 rounded-full border border-slate-700/80 bg-[#111318] px-1.5 py-0.5 text-sm leading-none"
+                              >
+                                {[...new Set(reactionValues)].map((emoji) => (
+                                  <span key={`${msg.id}-r-${emoji}`}>{emoji}</span>
+                                ))}
+                                {reactionValues.length > 1 && <span className="ml-0.5 text-[10px] text-slate-400">{reactionValues.length}</span>}
+                              </button>
+                            )}
                           </div>
                           {!msg.deleted && (
                           <div className="flex items-center gap-0.5">
@@ -2478,24 +2695,78 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           </div>
                         )}
 
+                        {reactingMessageId === msg.id && createPortal(
+                          <div
+                            data-no-hide="true"
+                            className="fixed inset-0 z-[65]"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReactingMessageId(null);
+                            }}
+                            onTouchStart={(e) => e.stopPropagation()}
+                            onTouchEnd={(e) => e.stopPropagation()}
+                          />,
+                          document.body
+                        )}
                         {reactingMessageId === msg.id && (
-                          <div className="mt-2 flex items-center gap-1 border-t border-slate-800 pt-2">
+                          <div
+                            role="menu"
+                            aria-label="Tepki seç"
+                            className={`absolute bottom-full z-[66] mb-1.5 flex items-center gap-0.5 rounded-full border border-slate-700 bg-[#1B1F27] p-1 shadow-2xl ${
+                              msg.isOwn ? 'right-0' : 'left-0'
+                            }`}
+                          >
                             {REACTION_OPTIONS.map((emoji) => (
                               <button
                                 key={emoji}
                                 type="button"
+                                role="menuitem"
                                 onClick={() => void handleSendReaction(msg.id, emoji)}
-                                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#111318] text-sm hover:bg-slate-800"
+                                className={`flex h-10 w-10 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 hover:bg-slate-800 active:scale-95 ${
+                                  msg.reactions?.[prefs.deviceId] === emoji ? 'bg-slate-700' : ''
+                                }`}
                               >
                                 {emoji}
                               </button>
                             ))}
+                            {!parseFileMessage(msg.body) && !parseLocMessage(msg.body) && !parseCallLog(msg.body) && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                aria-label="Kopyala"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(msg.body).catch(() => undefined);
+                                  setReactingMessageId(null);
+                                }}
+                                className="ml-0.5 flex h-10 w-10 items-center justify-center rounded-full text-slate-300 hover:bg-slate-800"
+                              >
+                                <Copy className="h-4 w-4" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
                     </div>
                   );
                 })}
+                {peerTyping && (
+                  <div className="flex items-start" aria-live="polite">
+                    <div className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-[#171A21] px-3.5 py-2.5 text-xs text-slate-400">
+                      {peerTyping.rec ? (
+                        <>
+                          <Mic className="h-3.5 w-3.5 animate-pulse text-rose-400" />
+                          <span>ses kaydediyor...</span>
+                        </>
+                      ) : (
+                        <span className="flex items-center gap-1" aria-label="yazıyor">
+                          {[0, 1, 2].map((i) => (
+                            <span key={i} className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400" style={{ animationDelay: `${i * 150}ms` }} />
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div ref={messagesEndRef} />
               </div>
             )}
@@ -2598,6 +2869,18 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   className="hidden"
                   onChange={(e) => void handleFileChosen(e)}
                 />
+                {recUi && (
+                  <div className="flex min-h-[36px] flex-1 items-center gap-2.5 py-1.5 text-sm" aria-live="polite">
+                    <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500" />
+                    <span className="font-mono tabular-nums text-slate-100">{formatDuration(recUi.ms)}</span>
+                    <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-700">
+                      <span className="block h-full bg-rose-400 transition-[width] duration-100" style={{ width: `${Math.round(recUi.level * 100)}%` }} />
+                    </span>
+                    <span className={`ml-auto truncate text-xs ${recUi.cancelHint ? 'text-rose-300' : 'text-slate-400'}`}>
+                      {recUi.cancelHint ? 'Bırak: iptal' : '‹ İptal için kaydır'}
+                    </span>
+                  </div>
+                )}
                 <textarea
                   ref={composerRef}
                   rows={1}
@@ -2609,10 +2892,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
                       : 'Mesaj yazın...'
                   }
-                  className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                  className={`max-h-36 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
                 />
                 {/* Right side: the bottom-left corner is where the cover's 3-tap gear sits. */}
-                <div className="relative shrink-0">
+                <div className={`relative shrink-0 ${recUi ? 'hidden' : ''}`}>
                   <button
                     type="button"
                     onClick={() => setLocMenuOpen((v) => !v)}
@@ -2674,10 +2957,29 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   disabled={!credentials || !!uploadState}
                   aria-label="Dosya gönder"
                   title="Dosya gönder"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35"
+                  className={`${recUi ? 'hidden' : 'flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35`}
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
+                {!draft.trim() && !editingId && voiceSupported() && fileTransferAvailable() ? (
+                  <button
+                    type="button"
+                    onPointerDown={onMicDown}
+                    onPointerMove={onMicMove}
+                    onPointerUp={() => void finishRecording(true)}
+                    onPointerCancel={() => void finishRecording(false)}
+                    onContextMenu={(e) => e.preventDefault()}
+                    disabled={!credentials || !!uploadState}
+                    aria-label="Sesli mesaj (basılı tut)"
+                    title="Basılı tut, konuş, bırak"
+                    style={{ touchAction: 'none' }}
+                    className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-lg transition-all disabled:opacity-35 ${
+                      recUi ? 'scale-125 bg-rose-500 text-white' : 'bg-slate-200 text-slate-900 hover:bg-white'
+                    }`}
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+                ) : (
                 <button
                   type="button"
                   onClick={() => (editingId ? void handleSaveEdit() : void handleSendSecretMessage())}
@@ -2687,6 +2989,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 >
                   <ArrowUp className="h-4 w-4" />
                 </button>
+                )}
               </div>
               {/* Right side on purpose: the cover's 3-tap gear is bottom-left, so leaving the
                   room never lands an extra tap on it. */}
@@ -2800,6 +3103,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 </button>
               </div>
             )}
+
+            <EntryLockSettings />
 
             {/* Privacy Curtain Settings */}
             <div className="space-y-4 border-t border-slate-800 pt-4">

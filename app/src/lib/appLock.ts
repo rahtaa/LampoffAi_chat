@@ -1,0 +1,139 @@
+// Entry lock for the private room: the room opens only after the phone's own
+// fingerprint / Face ID (or device code) or our own PIN. The PIN is never stored, only a
+// salted PBKDF2 hash of it, on this device.
+
+const KEY = 'lampoff_entry_guard_v1';
+const FLIP_KEY = 'lampoff_flip_hide_v1';
+
+export interface EntryLock {
+  on: boolean;
+  salt: string;
+  hash: string;
+  bio: boolean; // also offer the phone's biometric unlock
+}
+
+export type BioKind = 'face' | 'touch' | 'bio' | 'code' | 'none';
+
+const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b))));
+
+async function hashPin(pin: string, salt: string): Promise<string> {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: Uint8Array.from(atob(salt), (c) => c.charCodeAt(0)), iterations: 150000 },
+    base,
+    256
+  );
+  return b64(bits);
+}
+
+export function loadEntryLock(): EntryLock | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) || 'null') as EntryLock | null;
+    if (v && v.on && typeof v.hash === 'string' && typeof v.salt === 'string') return { ...v, bio: Boolean(v.bio) };
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function setEntryPin(pin: string, bio: boolean): Promise<void> {
+  const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const lock: EntryLock = { on: true, salt, hash: await hashPin(pin, salt), bio };
+  localStorage.setItem(KEY, JSON.stringify(lock));
+}
+
+export function setEntryBio(bio: boolean): void {
+  const l = loadEntryLock();
+  if (l) localStorage.setItem(KEY, JSON.stringify({ ...l, bio }));
+}
+
+export function clearEntryLock(): void {
+  localStorage.removeItem(KEY);
+}
+
+export async function checkEntryPin(pin: string): Promise<boolean> {
+  const l = loadEntryLock();
+  if (!l) return true;
+  return (await hashPin(pin, l.salt)) === l.hash;
+}
+
+// --- Phone biometrics through the app shells ---
+
+interface AndroidBio {
+  bioKind?: () => string;
+  bioAuth?: (id: string) => void;
+}
+interface IosBridge {
+  webkit?: { messageHandlers?: { lpBio?: { postMessage: (m: unknown) => void } } };
+}
+
+function android(): AndroidBio | null {
+  const n = (window as unknown as { LampoffNative?: AndroidBio }).LampoffNative;
+  return n && typeof n.bioAuth === 'function' ? n : null;
+}
+function ios() {
+  return (window as unknown as IosBridge).webkit?.messageHandlers?.lpBio ?? null;
+}
+
+function ask(op: 'check' | 'auth', timeoutMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    const id = Math.random().toString(36).slice(2);
+    let done = false;
+    const finish = (r: string) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('lp-bio', on);
+      resolve(r);
+    };
+    const on = (e: Event) => {
+      const d = (e as CustomEvent).detail as { id?: string; r?: string } | undefined;
+      if (d?.id === id && typeof d.r === 'string') finish(d.r);
+    };
+    window.addEventListener('lp-bio', on);
+    window.setTimeout(() => finish(op === 'check' ? 'none' : 'unavailable'), timeoutMs);
+    const a = android();
+    if (a) {
+      if (op === 'check') finish(a.bioKind ? a.bioKind() : 'none');
+      else a.bioAuth!(id);
+      return;
+    }
+    const i = ios();
+    if (i) {
+      i.postMessage({ op, id });
+      return;
+    }
+    finish(op === 'check' ? 'none' : 'unavailable');
+  });
+}
+
+export async function biometricKind(): Promise<BioKind> {
+  const r = await ask('check', 1500);
+  return ['face', 'touch', 'bio', 'code'].includes(r) ? (r as BioKind) : 'none';
+}
+
+/** 'ok' | 'cancel' | 'fail' | 'unavailable' */
+export async function biometricAuth(): Promise<string> {
+  // The system sheet (or the device-code screen) may pause the app: keep the lock screen.
+  const w = window as unknown as { lpPickingUntil?: number };
+  w.lpPickingUntil = Date.now() + 120000;
+  try {
+    return await ask('auth', 120000);
+  } finally {
+    window.setTimeout(() => {
+      w.lpPickingUntil = 0;
+    }, 1200);
+  }
+}
+
+export function bioLabel(kind: BioKind): string {
+  return kind === 'face' ? 'Face ID' : kind === 'touch' ? 'Touch ID' : kind === 'code' ? 'Telefon şifresi' : 'Parmak izi';
+}
+
+// --- Flip the phone face down: back to the AI screen ---
+
+export function flipHideEnabled(): boolean {
+  return localStorage.getItem(FLIP_KEY) !== '0';
+}
+export function setFlipHide(on: boolean): void {
+  localStorage.setItem(FLIP_KEY, on ? '1' : '0');
+}
