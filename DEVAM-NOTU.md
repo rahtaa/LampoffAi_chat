@@ -115,3 +115,7 @@ Sunucu: `cd app/sunucu && npx wrangler deploy` (wrangler girişi Mac'te Melis he
 ## 2.16
 - Sağa kaydırarak yanıt (WhatsApp gibi): mesajı sağa çek veya "Yanıtla" düğmesi. Payload `rt:{id,n,x}`, yerelde `replyTo`. Alıntıdaki isim alıcı cihazda mesaj id'sinden çözülür.
 - Android (proje repoda değil, build-tools/android-kaynak-2.16.zip): açılışta pil optimizasyonu muafiyeti istenir (en fazla 3 kez), Realme/Oppo arka plan servisini öldürmesin diye. versionCode 20. iOS derleme 360.
+
+## iPhone kurulumu (16 Ara)
+- 2.16 (360) telefona kuruldu, ama **push bildirimi olmadan**: Mac'teki Xcode'da 57BWSJ7692 takımının hesabı yok ya da süresi dolmuş ("No Account for Team"), bu yüzden aps-environment içeren profil üretilemiyor. Geçici yol: `xcodebuild ... DEVELOPMENT_TEAM=57BWSJ7692 CODE_SIGN_ENTITLEMENTS=<boş plist> build` (-allowProvisioningUpdates olmadan, wildcard profil). Bildirim için Xcode > Settings > Accounts'ta takım hesabına yeniden girilmeli, sonra normal komutla derlenmeli.
+- Dikkat: derleme başarısız olursa `devicectl install` eski `build/` çıktısını kurar; kurmadan önce sürümü kontrol edin.
