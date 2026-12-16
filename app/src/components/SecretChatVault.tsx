@@ -1327,7 +1327,6 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
   // Search inside the chat (this device's copy only).
   const [stickerOpen, setStickerOpen] = useState(false);
-  const gifInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState('');
   const [searchIdx, setSearchIdx] = useState(0);
@@ -1758,7 +1757,30 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     window.setTimeout(() => {
       (window as unknown as { lpPickingUntil?: number }).lpPickingUntil = 0;
     }, 1500);
-    if (!file || !credentials) return;
+    if (file) await sendFile(file);
+  };
+
+  // Ctrl+V / "Yapıştır" with a picture or GIF in the clipboard, or a file dropped on the box.
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData?.files || []);
+    const file = files.find((f) => f.type.startsWith('image/')) || files[0];
+    if (!file) return; // plain text: normal paste
+    e.preventDefault();
+    void sendFile(renamePasted(file));
+  };
+  const handleComposerDrop = (e: React.DragEvent<HTMLElement>) => {
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    void sendFile(file);
+  };
+
+  const sendFile = async (file: File) => {
+    if (!credentials || uploadState) return;
+    if (!fileTransferAvailable()) {
+      setErrorBanner('Dosya gönderimi için LampOff sunucusu gerekli.');
+      return;
+    }
     if (file.size > MAX_FILE_BYTES) {
       setErrorBanner(`Dosya çok büyük (en çok ${formatBytes(MAX_FILE_BYTES)}).`);
       return;
@@ -3161,31 +3183,11 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 <div className="mb-2 flex items-center justify-between px-1 text-xs text-slate-400">
                   <span>Çıkartmalar</span>
                   <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        (window as unknown as { lpPickingUntil?: number }).lpPickingUntil = Date.now() + 5 * 60 * 1000;
-                        gifInputRef.current?.click();
-                      }}
-                      className="min-h-[32px] rounded-lg border border-slate-700 px-2.5 font-semibold text-slate-200 hover:bg-slate-800"
-                    >
-                      GIF (galeriden)
-                    </button>
                     <button type="button" aria-label="Çıkartmaları kapat" onClick={() => setStickerOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-slate-800">
                       <X className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
-                <input
-                  ref={gifInputRef}
-                  type="file"
-                  accept="image/gif,image/webp"
-                  className="hidden"
-                  onChange={(e) => {
-                    setStickerOpen(false);
-                    void handleFileChosen(e);
-                  }}
-                />
                 <div className="grid max-h-56 grid-cols-4 gap-2 overflow-y-auto sm:grid-cols-6">
                   {STICKERS.map((st) => (
                     <button
@@ -3231,6 +3233,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   value={draft}
                   onChange={(e) => handleDraftChange(e.target.value)}
                   onKeyDown={handleComposerKeyDown}
+                  onPaste={handleComposerPaste}
+                  onDrop={handleComposerDrop}
                   placeholder={
                     ttlSeconds > 0
                       ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
@@ -3261,7 +3265,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           <Paperclip className="h-4 w-4 text-slate-400" /> Fotoğraf / dosya
                         </button>
                         <button type="button" role="menuitem" onClick={() => { setPlusOpen(false); setStickerOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36]">
-                          <Sticker className="h-4 w-4 text-slate-400" /> Çıkartma / GIF
+                          <Sticker className="h-4 w-4 text-slate-400" /> Çıkartma
                         </button>
                         <button type="button" role="menuitem" disabled={locBusy} onClick={() => { setPlusOpen(false); setLocMenuOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
                           <MapPin className={`h-4 w-4 ${liveShareId ? 'text-emerald-400' : 'text-slate-400'}`} /> Konum
@@ -3328,8 +3332,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   type="button"
                   onClick={() => setStickerOpen((v) => !v)}
                   disabled={!credentials}
-                  aria-label="Çıkartma ve GIF"
-                  title="Çıkartma ve GIF"
+                  aria-label="Çıkartma"
+                  title="Çıkartma"
                   className={`${recUi ? 'hidden' : 'hidden sm:flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${stickerOpen ? 'text-amber-300' : 'text-slate-400 hover:text-slate-100'}`}
                 >
                   <Sticker className="h-4 w-4" />
@@ -3906,8 +3910,8 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
   const [note, setNote] = useState<string | null>(null);
   const blobRef = useRef<Blob | null>(null);
   const isImage = /^image\/(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(meta.mime);
-  // Small GIFs show right away, like in other messengers.
-  const autoShow = /^image\/gif$/i.test(meta.mime) && meta.size <= 4 * 1024 * 1024;
+  // Pictures and GIFs up to 4 MB show right away, like in any messenger.
+  const autoShow = /^image\/(gif|png|jpe?g|webp)$/i.test(meta.mime) && meta.size <= 4 * 1024 * 1024;
 
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview);
@@ -4018,4 +4022,18 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
       {note && <div className="mt-1 text-[11px] text-slate-400">{note}</div>}
     </div>
   );
+}
+
+/** Pasted screenshots are all called "image.png": give them a date name instead. */
+function renamePasted(file: File): File {
+  if (file.name && file.name !== 'image.png' && file.name !== 'image.gif') return file;
+  const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  const name = `resim-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
+  try {
+    return new File([file], name, { type: file.type });
+  } catch {
+    return file;
+  }
 }
