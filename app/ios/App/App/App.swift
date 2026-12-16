@@ -6,6 +6,7 @@ import CoreMotion
 import LocalAuthentication
 import CryptoKit
 import WebKit
+import AudioToolbox
 
 /// Tells the page when a real phone call (or another calling app) is connected, so the
 /// private call mutes both ways without hanging up.
@@ -172,6 +173,35 @@ final class LiveLocation: NSObject, CLLocationManagerDelegate, WKScriptMessageHa
 /// Entry lock: Face ID / Touch ID (or the phone's own code) for the private room.
 /// The page calls window.webkit.messageHandlers.lpBio.postMessage({op, id}) and gets the
 /// answer as an 'lp-bio' event. Nothing about the result is stored here.
+/// navigator.vibrate does not exist in WKWebView: the page posts to lpVibe instead.
+final class Vibe: NSObject, WKScriptMessageHandler {
+    static let shared = Vibe()
+    private var installed = false
+
+    func install(retries: Int = 10) {
+        guard !installed else { return }
+        guard let web = CapacitorView.current?.webView else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.install(retries: retries - 1) }
+            }
+            return
+        }
+        installed = true
+        web.configuration.userContentController.add(self, name: "lpVibe")
+    }
+
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        let kind = message.body as? String ?? "buzz"
+        DispatchQueue.main.async {
+            if kind == "tap" {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            } else {
+                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            }
+        }
+    }
+}
+
 final class BioAuth: NSObject, WKScriptMessageHandler {
     static let shared = BioAuth()
     private var installed = false
@@ -333,6 +363,7 @@ struct CapacitorApp: App {
                     ScreenCaptureWatcher.inject()
                     LiveLocation.shared.install()
                     BioAuth.shared.install()
+                    Vibe.shared.install()
                     IconSwitcher.shared.install()
                     FaceDownWatcher.shared.start()
                 }
