@@ -53,6 +53,7 @@ import {
   Play,
   Pause,
   Square,
+  Plus,
 } from 'lucide-react';
 import {
   ChannelConfig,
@@ -1351,6 +1352,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     longPressRef.current = null;
   };
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const attachMenuRef = useRef<HTMLDivElement>(null);
 
   const replySnippet = (msg: SecretMessageItem): string => {
     if (msg.deleted) return 'Silinmiş mesaj';
@@ -1767,6 +1770,18 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const recRef = useRef<{ rec: VoiceRecording | null; x0: number; cancelled: boolean; released: boolean } | null>(null);
   const [recUi, setRecUi] = useState<{ ms: number; level: number; cancelHint: boolean } | null>(null);
   useAutoGrow(composerRef, draft, activeTab === 'chat' && !recUi);
+  // The footer's backdrop blur confines fixed backdrops to the footer, so close the
+  // attach / location menus on any tap outside them instead.
+  useEffect(() => {
+    if (!plusOpen && !locMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (attachMenuRef.current && attachMenuRef.current.contains(e.target as Node)) return;
+      setPlusOpen(false);
+      setLocMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [plusOpen, locMenuOpen]);
   useEffect(() => {
     if (!recUi) return;
     const t = window.setInterval(() => {
@@ -3046,7 +3061,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
       {/* Bottom Calm Composer with Self-Destruct & AI Switch */}
       {activeTab === 'chat' && (
-        <footer className="pb-safe shrink-0 border-t border-slate-800/80 bg-[#111318]/95 px-4 pt-2.5 backdrop-blur-md sm:px-6">
+        <footer className="pb-safe shrink-0 border-t border-slate-800/80 bg-[#111318]/95 px-2.5 pt-2.5 backdrop-blur-md sm:px-6">
           <div className="mx-auto w-full max-w-3xl">
             {/* Ephemeral Timer Selector */}
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -3213,14 +3228,43 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   className={`min-h-[36px] min-w-0 flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
                 />
                 {/* Right side: the bottom-left corner is where the cover's 3-tap gear sits. */}
-                <div className={`relative shrink-0 ${recUi ? 'hidden' : ''}`}>
+                <div ref={attachMenuRef} className={`relative shrink-0 ${recUi ? 'hidden' : ''}`}>
+                  {/* Phones: one "+" instead of three buttons, so the text box stays wide. */}
+                  <button
+                    type="button"
+                    onClick={() => setPlusOpen((v) => !v)}
+                    disabled={!credentials}
+                    aria-label="Ekle"
+                    title="Ekle"
+                    className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 sm:hidden ${
+                      plusOpen || stickerOpen || liveShareId ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    <Plus className={`h-5 w-5 transition-transform ${plusOpen ? 'rotate-45' : ''}`} />
+                  </button>
+                  {plusOpen && (
+                    <>
+                      <div className="fixed inset-0 z-40" onClick={() => setPlusOpen(false)} />
+                      <div role="menu" className="absolute bottom-11 right-0 z-50 w-52 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl">
+                        <button type="button" role="menuitem" disabled={!!uploadState} onClick={() => { setPlusOpen(false); handlePickFile(); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
+                          <Paperclip className="h-4 w-4 text-slate-400" /> Fotoğraf / dosya
+                        </button>
+                        <button type="button" role="menuitem" onClick={() => { setPlusOpen(false); setStickerOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36]">
+                          <Sticker className="h-4 w-4 text-slate-400" /> Çıkartma / GIF
+                        </button>
+                        <button type="button" role="menuitem" disabled={locBusy} onClick={() => { setPlusOpen(false); setLocMenuOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
+                          <MapPin className={`h-4 w-4 ${liveShareId ? 'text-emerald-400' : 'text-slate-400'}`} /> Konum
+                        </button>
+                      </div>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => setLocMenuOpen((v) => !v)}
                     disabled={!credentials || locBusy}
                     aria-label="Konum paylaş"
                     title="Konum paylaş"
-                    className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${
+                    className={`hidden h-9 w-9 sm:flex items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${
                       liveShareId ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
                     } ${locBusy ? 'animate-pulse' : ''}`}
                   >
@@ -3275,7 +3319,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   disabled={!credentials}
                   aria-label="Çıkartma ve GIF"
                   title="Çıkartma ve GIF"
-                  className={`${recUi ? 'hidden' : 'flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${stickerOpen ? 'text-amber-300' : 'text-slate-400 hover:text-slate-100'}`}
+                  className={`${recUi ? 'hidden' : 'hidden sm:flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${stickerOpen ? 'text-amber-300' : 'text-slate-400 hover:text-slate-100'}`}
                 >
                   <Sticker className="h-4 w-4" />
                 </button>
@@ -3285,7 +3329,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   disabled={!credentials || !!uploadState}
                   aria-label="Dosya gönder"
                   title="Dosya gönder"
-                  className={`${recUi ? 'hidden' : 'flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35`}
+                  className={`${recUi ? 'hidden' : 'hidden sm:flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35`}
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
