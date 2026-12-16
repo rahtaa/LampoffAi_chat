@@ -133,12 +133,3 @@ export function nativeLiveLoc(
     // ignore
   }
 }
-
-/** Vibrate on every platform: navigator.vibrate (Android/desktop) or the iPhone bridge. */
-export function buzz(pattern: number | number[], kind: 'buzz' | 'tap' = 'buzz'): void {
-  try {
-    const ios = (window as any).webkit?.messageHandlers?.lpVibe;
-    if (ios) { ios.postMessage(kind); return; }
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(pattern);
-  } catch { /* ignore */ }
-}
