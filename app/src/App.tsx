@@ -8,6 +8,7 @@ import { SecretChatVault, SecretChatVaultHandle } from './components/SecretChatV
 import { loadThemePreference, saveThemePreference } from './lib/storage';
 import { isScreenCaptured } from './lib/native';
 import { EntryLockScreen } from './components/EntryLockScreen';
+import { DecoyRoom } from './components/DecoyRoom';
 import { flipHideEnabled, loadEntryLock } from './lib/appLock';
 
 export default function App() {
@@ -15,6 +16,7 @@ export default function App() {
   const [secretOpen, setSecretOpen] = useState(false);
   const [hasActiveCall, setHasActiveCall] = useState(false);
   const [locking, setLocking] = useState(false);
+  const [decoy, setDecoy] = useState(false);
 
   const vaultRef = useRef<SecretChatVaultHandle | null>(null);
 
@@ -40,6 +42,7 @@ export default function App() {
       if (Date.now() < until) return;
       setSecretOpen(false);
       setLocking(false);
+      setDecoy(false);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') backToCover();
@@ -69,11 +72,12 @@ export default function App() {
   // Panic: phone turned face down (screen to the table) -> straight back to the AI screen.
   // Android/desktop browsers: deviceorientation; the iPhone app sends 'lp-facedown' itself.
   useEffect(() => {
-    if (!secretOpen && !locking) return;
+    if (!secretOpen && !locking && !decoy) return;
     if (!flipHideEnabled()) return;
     const hide = () => {
       setSecretOpen(false);
       setLocking(false);
+      setDecoy(false);
     };
     let downSince = 0;
     const onOrient = (e: DeviceOrientationEvent) => {
@@ -94,7 +98,7 @@ export default function App() {
       window.removeEventListener('deviceorientation', onOrient);
       window.removeEventListener('lp-facedown', hide);
     };
-  }, [secretOpen, locking]);
+  }, [secretOpen, locking, decoy]);
 
   const openSecret = useCallback(() => {
     if (loadEntryLock()) setLocking(true);
@@ -134,16 +138,18 @@ export default function App() {
           className="animate-lamp-glow pointer-events-none fixed inset-0 z-[60] bg-[radial-gradient(ellipse_at_top,_rgba(253,214,90,0.55),_rgba(255,190,60,0.18)_45%,_transparent_78%)]"
         />
       )}
+      {decoy && <DecoyRoom onHide={() => setDecoy(false)} />}
       {locking && !secretOpen && (
         <EntryLockScreen
-          onUnlock={() => {
+          onUnlock={(isDecoy) => {
             setLocking(false);
-            setSecretOpen(true);
+            if (isDecoy) setDecoy(true);
+            else setSecretOpen(true);
           }}
           onCancel={() => setLocking(false)}
         />
       )}
-      {!secretOpen && (
+      {!secretOpen && !decoy && (
         <CoverAIChat
           theme={theme}
           onToggleTheme={handleToggleTheme}

@@ -16,6 +16,8 @@ export interface SecretMessageItem {
   timestamp: number;
   isOwn: boolean;
   status?: 'sending' | 'sent' | 'failed' | 'delivered' | 'seen';
+  pinnedAt?: number; // pinned for both sides (0/undefined = not pinned)
+  starred?: boolean; // starred on this device only
   seenSent?: boolean; // peer message: we already told the sender we saw it
   lastError?: string; // why the last send attempt failed (own messages)
   lastPublishedAt?: number; // unix ms of the last successful publish (own messages)

@@ -16,7 +16,8 @@ export type PayloadType =
   | 'del'
   | 'edit'
   | 'loc'
-  | 'seen';
+  | 'seen'
+  | 'pin';
 
 export interface DecryptedPayload {
   v: 1;

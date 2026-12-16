@@ -13,6 +13,8 @@ export interface EntryLock {
   salt: string;
   hash: string;
   bio: boolean; // biometrics offered (mode bio/both)
+  dSalt?: string; // decoy PIN: opens an empty room instead of the real one
+  dHash?: string;
 }
 
 export type BioKind = 'face' | 'touch' | 'bio' | 'code' | 'none';
@@ -35,7 +37,14 @@ export function loadEntryLock(): EntryLock | null {
     if (!v || !v.on) return null;
     const mode: LockMode = v.mode === 'bio' || v.mode === 'pin' || v.mode === 'both' ? v.mode : v.bio ? 'both' : 'pin';
     if (mode !== 'bio' && (typeof v.hash !== 'string' || typeof v.salt !== 'string' || !v.hash)) return null;
-    return { on: true, mode, salt: v.salt || '', hash: v.hash || '', bio: mode !== 'pin' };
+    return {
+      on: true,
+      mode,
+      salt: v.salt || '',
+      hash: v.hash || '',
+      bio: mode !== 'pin',
+      ...(typeof v.dHash === 'string' && typeof v.dSalt === 'string' ? { dSalt: v.dSalt, dHash: v.dHash } : {}),
+    };
   } catch {
     // ignore
   }
@@ -44,7 +53,13 @@ export function loadEntryLock(): EntryLock | null {
 
 export async function setEntryPin(pin: string, mode: 'pin' | 'both'): Promise<void> {
   const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const old = loadEntryLock();
   const lock: EntryLock = { on: true, mode, salt, hash: await hashPin(pin, salt), bio: mode === 'both' };
+  // Keep the decoy PIN unless it is now the same as the real one.
+  if (old?.dHash && old.dSalt && (await hashPin(pin, old.dSalt)) !== old.dHash) {
+    lock.dSalt = old.dSalt;
+    lock.dHash = old.dHash;
+  }
   localStorage.setItem(KEY, JSON.stringify(lock));
 }
 
@@ -52,7 +67,7 @@ export async function setEntryPin(pin: string, mode: 'pin' | 'both'): Promise<vo
 export function setEntryMode(mode: LockMode): boolean {
   const l = loadEntryLock();
   if (mode !== 'bio' && !l?.hash) return false;
-  localStorage.setItem(KEY, JSON.stringify({ on: true, mode, salt: l?.salt || '', hash: l?.hash || '', bio: mode !== 'pin' }));
+  localStorage.setItem(KEY, JSON.stringify({ ...(l || {}), on: true, mode, salt: l?.salt || '', hash: l?.hash || '', bio: mode !== 'pin' }));
   return true;
 }
 
@@ -60,10 +75,29 @@ export function clearEntryLock(): void {
   localStorage.removeItem(KEY);
 }
 
-export async function checkEntryPin(pin: string): Promise<boolean> {
+/** 'ok' = real room, 'decoy' = the empty decoy room, 'bad' = wrong PIN. */
+export async function checkEntryPin(pin: string): Promise<'ok' | 'decoy' | 'bad'> {
   const l = loadEntryLock();
-  if (!l) return true;
-  return (await hashPin(pin, l.salt)) === l.hash;
+  if (!l) return 'ok';
+  if (l.hash && (await hashPin(pin, l.salt)) === l.hash) return 'ok';
+  if (l.dHash && l.dSalt && (await hashPin(pin, l.dSalt)) === l.dHash) return 'decoy';
+  return 'bad';
+}
+
+/** Sets (or with '' removes) the decoy PIN. False if it equals the real PIN. */
+export async function setDecoyPin(pin: string): Promise<boolean> {
+  const l = loadEntryLock();
+  if (!l) return false;
+  if (!pin) {
+    delete l.dSalt;
+    delete l.dHash;
+    localStorage.setItem(KEY, JSON.stringify(l));
+    return true;
+  }
+  if (l.hash && (await hashPin(pin, l.salt)) === l.hash) return false;
+  const dSalt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  localStorage.setItem(KEY, JSON.stringify({ ...l, dSalt, dHash: await hashPin(pin, dSalt) }));
+  return true;
 }
 
 // --- Phone biometrics through the app shells ---

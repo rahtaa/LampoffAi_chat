@@ -11,6 +11,7 @@ import {
   LockMode,
   setEntryMode,
   setEntryPin,
+  setDecoyPin,
   setFlipHide,
 } from '../lib/appLock';
 
@@ -41,6 +42,24 @@ export function EntryLockSettings() {
   const [pin2, setPin2] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [decoyEdit, setDecoyEdit] = useState(false);
+  const [decoyPin, setDecoyPinVal] = useState('');
+  const [decoyErr, setDecoyErr] = useState<string | null>(null);
+
+  const saveDecoy = async () => {
+    if (!/^\d{4,8}$/.test(decoyPin)) {
+      setDecoyErr('Sahte PIN 4-8 rakam olmalı.');
+      return;
+    }
+    if (!(await setDecoyPin(decoyPin))) {
+      setDecoyErr('Sahte PIN gerçek PIN ile aynı olamaz.');
+      return;
+    }
+    setLock(loadEntryLock());
+    setDecoyEdit(false);
+    setDecoyPinVal('');
+    setDecoyErr(null);
+  };
 
   useEffect(() => {
     void biometricKind().then(setKind);
@@ -163,6 +182,53 @@ export function EntryLockSettings() {
             PIN'i değiştir
           </button>
           <span className="text-slate-500">5 yanlış PIN: 30 sn bekleme</span>
+        </div>
+      )}
+      {lock && lock.mode !== 'bio' && !pinFor && (
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-[#111318] p-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="font-semibold text-slate-200">Sahte PIN</div>
+              <p className="mt-1 leading-relaxed text-slate-400">
+                Bu PIN girilince gerçek sohbet yerine boş bir sohbet açılır.
+              </p>
+            </div>
+            {lock.dHash ? (
+              <button
+                type="button"
+                onClick={() => void setDecoyPin('').then(() => setLock(loadEntryLock()))}
+                className="min-h-[34px] shrink-0 rounded-lg border border-slate-700 px-2.5 text-slate-300 hover:bg-slate-800"
+              >
+                Kaldır
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDecoyEdit((v) => !v)}
+                className="min-h-[34px] shrink-0 rounded-lg bg-slate-200 px-2.5 font-semibold text-slate-900 hover:bg-white"
+              >
+                Ayarla
+              </button>
+            )}
+          </div>
+          {lock.dHash && <p className="text-emerald-300/90">Sahte PIN açık.</p>}
+          {decoyEdit && !lock.dHash && (
+            <div className="flex gap-2">
+              <input
+                className={input}
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="Sahte PIN"
+                value={decoyPin}
+                onChange={(e) => setDecoyPinVal(e.target.value.replace(/\D/g, '').slice(0, 8))}
+              />
+              <button type="button" onClick={() => void saveDecoy()} className="min-h-[40px] shrink-0 rounded-xl bg-slate-200 px-3 font-semibold text-slate-900 hover:bg-white">
+                Kaydet
+              </button>
+            </div>
+          )}
+          {decoyErr && <p className="text-rose-400">{decoyErr}</p>}
         </div>
       )}
       <div className="flex items-start justify-between gap-4 pt-1">

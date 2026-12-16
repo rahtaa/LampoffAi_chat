@@ -227,6 +227,42 @@ final class BioAuth: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Home screen icon: the page asks for "default", "calc", "notes" or "weather".
+/// (iOS keeps the app name; it shows its own short notice when the icon changes.)
+final class IconSwitcher: NSObject, WKScriptMessageHandler {
+    static let shared = IconSwitcher()
+    private var installed = false
+    private let names = ["calc": "AppIcon-Calc", "notes": "AppIcon-Notes", "weather": "AppIcon-Weather"]
+
+    func install(retries: Int = 10) {
+        guard !installed else { return }
+        guard let web = CapacitorView.current?.webView else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.install(retries: retries - 1) }
+            }
+            return
+        }
+        installed = true
+        web.configuration.userContentController.add(self, name: "lpIcon")
+        inject()
+    }
+
+    private func inject() {
+        let cur = UIApplication.shared.alternateIconName
+        let key = names.first(where: { $0.value == cur })?.key ?? "default"
+        CapacitorView.current?.webView?.evaluateJavaScript("window.lpIconName='\(key)'", completionHandler: nil)
+    }
+
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let name = message.body as? String, UIApplication.shared.supportsAlternateIcons else { return }
+        let target = names[name]
+        if name != "default" && target == nil { return }
+        UIApplication.shared.setAlternateIconName(target) { _ in
+            DispatchQueue.main.async { self.inject() }
+        }
+    }
+}
+
 /// Panic move: phone turned face down (screen to the table) -> the page goes back to the AI screen.
 final class FaceDownWatcher {
     static let shared = FaceDownWatcher()
@@ -297,6 +333,7 @@ struct CapacitorApp: App {
                     ScreenCaptureWatcher.inject()
                     LiveLocation.shared.install()
                     BioAuth.shared.install()
+                    IconSwitcher.shared.install()
                     FaceDownWatcher.shared.start()
                 }
                 if phase == .background {

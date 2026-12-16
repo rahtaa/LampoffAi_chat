@@ -12,7 +12,6 @@ import {
   ArrowUp,
   Clock,
   EyeOff,
-  LogOut,
   Flame,
   Lightbulb,
   Lock,
@@ -44,6 +43,13 @@ import {
   MapPin,
   CornerUpLeft,
   Copy,
+  Pin,
+  PinOff,
+  Star,
+  Search,
+  ChevronUp,
+  ChevronDown,
+  Sticker,
   Play,
   Pause,
   Square,
@@ -103,7 +109,10 @@ import { describeCallLog, encodeCallLog, parseCallLog } from '../lib/callLog';
 import { distanceM, encodeLocMessage, geoError, getPosition, LocShare, parseLocMessage } from '../lib/location';
 import { LocationCard } from './LocationCard';
 import { VoiceCard } from './VoiceCard';
+import { StickerView } from './StickerView';
+import { encodeStickerMessage, parseStickerMessage, STICKERS } from '../lib/stickers';
 import { EntryLockSettings } from './EntryLockSettings';
+import { AppIconSettings } from './AppIconSettings';
 import { formatDuration, startVoiceRecording, voiceFileName, voiceSupported, VoiceRecording } from '../lib/voice';
 
 export interface SecretChatVaultHandle {
@@ -608,6 +617,25 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             }
             return { ...msg, reactions: currentReactions };
           });
+          saveTopicMessages(creds.topicId, next);
+          return next;
+        });
+        return;
+      }
+
+      // Pin / unpin (either side may pin any message; both see it).
+      if (decrypted.t === 'pin' && decrypted.targetId) {
+        if (isSelf) return;
+        const targetId = decrypted.targetId;
+        const on = decrypted.b === '1';
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.id !== targetId) return m;
+            changed = true;
+            return { ...m, pinnedAt: on ? decrypted.ts : 0 };
+          });
+          if (!changed) return prev;
           saveTopicMessages(creds.topicId, next);
           return next;
         });
@@ -1192,7 +1220,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const [messageMenu, setMessageMenu] = useState<{ id: string; confirm: boolean } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  const publishControl = async (type: 'del' | 'edit' | 'loc', targetId: string, body = '') => {
+  const publishControl = async (type: 'del' | 'edit' | 'loc' | 'pin', targetId: string, body = '') => {
     if (!credentials) throw new Error('Bağlantı yok.');
     const payload: DecryptedPayload = {
       v: 1,
@@ -1216,6 +1244,26 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       return next;
     });
   };
+
+  const togglePin = (msg: SecretMessageItem) => {
+    setReactingMessageId(null);
+    const on = !msg.pinnedAt;
+    updateMessage(msg.id, { pinnedAt: on ? Date.now() : 0 });
+    void publishControl('pin', msg.id, on ? '1' : '0').catch(() => undefined);
+  };
+  const toggleStar = (msg: SecretMessageItem) => {
+    setReactingMessageId(null);
+    updateMessage(msg.id, { starred: !msg.starred });
+  };
+
+  // Search inside the chat (this device's copy only).
+  const [stickerOpen, setStickerOpen] = useState(false);
+  const gifInputRef = useRef<HTMLInputElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQ, setSearchQ] = useState('');
+  const [searchIdx, setSearchIdx] = useState(0);
+  const [starsOpen, setStarsOpen] = useState(false);
+  const [pinIdx, setPinIdx] = useState(0);
 
   const handleDeleteOne = async (msg: SecretMessageItem) => {
     setMessageMenu(null);
@@ -1253,6 +1301,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     if (call) return describeCallLog(call, msg.isOwn).text;
     const loc = parseLocMessage(msg.body);
     if (loc) return loc.live ? '📍 Canlı konum' : '📍 Konum';
+    const stk = parseStickerMessage(msg.body);
+    if (stk) return `${stk.e} Çıkartma`;
     const file = parseFileMessage(msg.body);
     if (file) return file.vo ? `🎤 Sesli mesaj${file.d ? ` (${formatDuration(file.d)})` : ''}` : `📎 ${file.name}`;
     return msg.body.replace(/\s+/g, ' ').slice(0, 140);
@@ -1282,6 +1332,55 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     el.classList.add('ring-2', 'ring-sky-400/60', 'rounded-xl');
     window.setTimeout(() => el.classList.remove('ring-2', 'ring-sky-400/60', 'rounded-xl'), 1400);
   };
+
+  const searchText = (m: SecretMessageItem): string => {
+    if (m.deleted || m.kind === 'pulse') return '';
+    if (parseStickerMessage(m.body)) return '';
+    const f = parseFileMessage(m.body);
+    if (f) return f.vo ? 'sesli mesaj' : f.name;
+    if (parseLocMessage(m.body)) return 'konum';
+    if (parseCallLog(m.body)) return replySnippet(m);
+    return m.body;
+  };
+  const searchQuery = searchOpen ? searchQ.trim().toLocaleLowerCase('tr') : '';
+  const searchHits = useMemo(
+    () =>
+      searchQuery.length < 2
+        ? []
+        : messages.filter((m) => searchText(m).toLocaleLowerCase('tr').includes(searchQuery)).map((m) => m.id),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, searchQuery]
+  );
+  useEffect(() => {
+    setSearchIdx(Math.max(0, searchHits.length - 1)); // newest match first
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, searchHits.length]);
+  useEffect(() => {
+    const id = searchHits[searchIdx];
+    if (id) document.getElementById(`msg-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [searchIdx, searchHits]);
+  const highlight = (text: string): React.ReactNode => {
+    if (!searchQuery || searchQuery.length < 2) return text;
+    const low = text.toLocaleLowerCase('tr');
+    const out: React.ReactNode[] = [];
+    let i = 0;
+    let k = 0;
+    while (i < text.length) {
+      const j = low.indexOf(searchQuery, i);
+      if (j < 0) break;
+      if (j > i) out.push(text.slice(i, j));
+      out.push(
+        <mark key={k++} className="rounded bg-amber-300/80 px-0.5 text-slate-950">
+          {text.slice(j, j + searchQuery.length)}
+        </mark>
+      );
+      i = j + searchQuery.length;
+    }
+    out.push(text.slice(i));
+    return out;
+  };
+  const pinnedMsgs = messages.filter((m) => m.pinnedAt && !m.deleted).sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0));
+  const starredMsgs = messages.filter((m) => m.starred && !m.deleted);
 
   const swipeHandlers = (msg: SecretMessageItem) => ({
     onTouchStart: (e: React.TouchEvent) => {
@@ -2100,16 +2199,6 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 <Trash2 className="h-4 w-4" />
               </button>
             )}
-            {/* Exit top-right, far from the cover's bottom-left gear (3 taps to enter). */}
-            <button
-              type="button"
-              onClick={handlePanicHide}
-              title="Çıkış"
-              aria-label="Çıkış"
-              className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 transition-colors hover:bg-rose-500/20"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
           </div>
         </div>
       </header>
@@ -2400,14 +2489,40 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 )}
               </div>
 
+              <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen((v) => !v);
+                  setSearchQ('');
+                }}
+                aria-label="Sohbette ara"
+                title="Sohbette ara"
+                className={`inline-flex min-h-[36px] items-center rounded-lg border px-2.5 ${
+                  searchOpen ? 'border-slate-500 bg-slate-700/60 text-slate-100' : 'border-slate-700/70 bg-[#171A21] text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setStarsOpen(true)}
+                aria-label="Yıldızlı mesajlar"
+                title="Yıldızlı mesajlar"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-700/70 bg-[#171A21] px-2.5 text-slate-300 hover:text-slate-100"
+              >
+                <Star className="h-3.5 w-3.5" />
+                {starredMsgs.length > 0 && <span className="text-[11px]">{starredMsgs.length}</span>}
+              </button>
               <button
                 type="button"
                 onClick={() => credentials && void syncLast12Hours(credentials)}
+                aria-label="Yenile"
                 disabled={isSyncing || !credentials}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700/70 bg-[#171A21] px-3 text-xs font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                <span>Yenile</span>
+                <span className="hidden min-[440px]:inline">Yenile</span>
               </button>
               <button
                 type="button"
@@ -2417,8 +2532,68 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700/70 bg-[#171A21] px-3 text-xs font-medium text-slate-300 hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>Sil</span>
+                <span className="hidden min-[440px]:inline">Sil</span>
               </button>
+              </div>
+
+              {searchOpen && (
+                <div className="flex basis-full items-center gap-2">
+                  <input
+                    autoFocus
+                    value={searchQ}
+                    onChange={(e) => setSearchQ(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchHits.length) {
+                        e.preventDefault();
+                        setSearchIdx((i) => (i - 1 + searchHits.length) % searchHits.length);
+                      }
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setSearchOpen(false);
+                      }
+                    }}
+                    placeholder="Sohbette ara..."
+                    aria-label="Arama"
+                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#171A21] px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-500 focus:outline-none"
+                  />
+                  <span className="w-12 shrink-0 text-center tabular-nums text-slate-400">
+                    {searchQuery.length < 2 ? '' : searchHits.length ? `${searchIdx + 1}/${searchHits.length}` : '0'}
+                  </span>
+                  <button type="button" aria-label="Önceki" disabled={!searchHits.length} onClick={() => setSearchIdx((i) => (i - 1 + searchHits.length) % searchHits.length)} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 disabled:opacity-40">
+                    <ChevronUp className="h-4 w-4" />
+                  </button>
+                  <button type="button" aria-label="Sonraki" disabled={!searchHits.length} onClick={() => setSearchIdx((i) => (i + 1) % searchHits.length)} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 disabled:opacity-40">
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                  <button type="button" aria-label="Aramayı kapat" onClick={() => setSearchOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {pinnedMsgs.length > 0 && !searchOpen && (() => {
+                const pm = pinnedMsgs[pinIdx % pinnedMsgs.length];
+                return (
+                  <div className="flex basis-full items-center gap-2 rounded-lg border border-slate-700/70 bg-[#171A21] pl-3">
+                    <Pin className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        jumpToMessage(pm.id);
+                        setPinIdx((i) => i + 1);
+                      }}
+                      aria-label="Sabitlenmiş mesaja git"
+                      className="min-h-[36px] min-w-0 flex-1 truncate text-left text-slate-200"
+                    >
+                      {pinnedMsgs.length > 1 && <span className="mr-1.5 text-slate-500">{(pinIdx % pinnedMsgs.length) + 1}/{pinnedMsgs.length}</span>}
+                      {replySnippet(pm) || 'Mesaj'}
+                    </button>
+                    <button type="button" aria-label="Sabitlemeyi kaldır" onClick={() => togglePin(pm)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:text-slate-100">
+                      <PinOff className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
 
             {confirmDelete && (
@@ -2543,6 +2718,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                               </span>
                             </>
                           )}
+                          {msg.pinnedAt ? <Pin className="h-3 w-3 text-amber-300" aria-label="Sabitlendi" /> : null}
+                          {msg.starred && <Star className="h-3 w-3 fill-amber-300 text-amber-300" aria-label="Yıldızlı" />}
                           {msg.isOwn && msg.status === 'sending' && <span>· Gönderiliyor</span>}
                           {msg.isOwn && msg.status === 'sent' && <span>· Gönderildi</span>}
                           {msg.isOwn && msg.status === 'delivered' && (
@@ -2590,6 +2767,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                               </div>
                             );
                           }
+                          const stk = parseStickerMessage(msg.body);
+                          if (stk) return <StickerView s={stk} />;
                           const loc = parseLocMessage(msg.body);
                           if (loc) {
                             return (
@@ -2608,7 +2787,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                             <FileCard meta={fileMeta} onError={(m) => setErrorBanner(m)} />
                           ) : (
                             <div className="whitespace-pre-wrap break-words">
-                              {msg.body}
+                              {highlight(msg.body)}
                               {msg.editedAt && <span className="ml-1.5 text-[10px] text-slate-500">(düzenlendi)</span>}
                             </div>
                           );
@@ -2643,7 +2822,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                             >
                               <CornerUpLeft className="h-3.5 w-3.5" />
                             </button>
-                            {msg.isOwn && !parseFileMessage(msg.body) && !parseCallLog(msg.body) && !parseLocMessage(msg.body) && (
+                            {msg.isOwn && !parseFileMessage(msg.body) && !parseCallLog(msg.body) && !parseLocMessage(msg.body) && !parseStickerMessage(msg.body) && (
                               <button
                                 type="button"
                                 onClick={() => startEdit(msg)}
@@ -2714,37 +2893,48 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           <div
                             role="menu"
                             aria-label="Tepki seç"
-                            className={`absolute bottom-full z-[66] mb-1.5 flex items-center gap-0.5 rounded-full border border-slate-700 bg-[#1B1F27] p-1 shadow-2xl ${
-                              msg.isOwn ? 'right-0' : 'left-0'
-                            }`}
+                            className={`absolute bottom-full z-[66] mb-1.5 flex flex-col gap-1.5 ${msg.isOwn ? 'right-0 items-end' : 'left-0 items-start'}`}
                           >
-                            {REACTION_OPTIONS.map((emoji) => (
-                              <button
-                                key={emoji}
-                                type="button"
-                                role="menuitem"
-                                onClick={() => void handleSendReaction(msg.id, emoji)}
-                                className={`flex h-10 w-10 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 hover:bg-slate-800 active:scale-95 ${
-                                  msg.reactions?.[prefs.deviceId] === emoji ? 'bg-slate-700' : ''
-                                }`}
-                              >
-                                {emoji}
+                            <div className="flex items-center gap-0.5 rounded-full border border-slate-700 bg-[#1B1F27] p-1 shadow-2xl">
+                              {REACTION_OPTIONS.map((emoji) => (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => void handleSendReaction(msg.id, emoji)}
+                                  className={`flex h-10 w-10 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 hover:bg-slate-800 active:scale-95 ${
+                                    msg.reactions?.[prefs.deviceId] === emoji ? 'bg-slate-700' : ''
+                                  }`}
+                                >
+                                  {emoji}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-1 rounded-xl border border-slate-700 bg-[#1B1F27] p-1 text-xs text-slate-200 shadow-2xl">
+                              <button type="button" role="menuitem" onClick={() => togglePin(msg)} className="flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 hover:bg-slate-800">
+                                {msg.pinnedAt ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                                {msg.pinnedAt ? 'Sabitlemeyi kaldır' : 'Sabitle'}
                               </button>
-                            ))}
-                            {!parseFileMessage(msg.body) && !parseLocMessage(msg.body) && !parseCallLog(msg.body) && (
-                              <button
-                                type="button"
-                                role="menuitem"
-                                aria-label="Kopyala"
-                                onClick={() => {
-                                  void navigator.clipboard?.writeText(msg.body).catch(() => undefined);
-                                  setReactingMessageId(null);
-                                }}
-                                className="ml-0.5 flex h-10 w-10 items-center justify-center rounded-full text-slate-300 hover:bg-slate-800"
-                              >
-                                <Copy className="h-4 w-4" />
+                              <button type="button" role="menuitem" onClick={() => toggleStar(msg)} className="flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 hover:bg-slate-800">
+                                <Star className={`h-3.5 w-3.5 ${msg.starred ? 'fill-amber-300 text-amber-300' : ''}`} />
+                                {msg.starred ? 'Yıldızı kaldır' : 'Yıldızla'}
                               </button>
-                            )}
+                              {!parseFileMessage(msg.body) && !parseLocMessage(msg.body) && !parseCallLog(msg.body) && !parseStickerMessage(msg.body) && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  aria-label="Kopyala"
+                                  onClick={() => {
+                                    void navigator.clipboard?.writeText(msg.body).catch(() => undefined);
+                                    setReactingMessageId(null);
+                                  }}
+                                  className="flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 hover:bg-slate-800"
+                                >
+                                  <Copy className="h-3.5 w-3.5" />
+                                  Kopyala
+                                </button>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -2775,6 +2965,20 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           </div>
         )}
       </main>
+
+      {/* Other tabs: the same "back to AI" button where the composer's one sits (bottom right). */}
+      {activeTab !== 'chat' && (
+        <button
+          type="button"
+          onClick={handlePanicHide}
+          title="AI kısmına geç"
+          aria-label="AI kısmına geç"
+          className="fixed right-4 z-30 flex h-11 w-11 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 shadow-lg hover:text-slate-100"
+          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 16px)' }}
+        >
+          <EyeOff className="h-5 w-5" />
+        </button>
+      )}
 
       {/* Bottom Calm Composer with Self-Destruct & AI Switch */}
       {activeTab === 'chat' && (
@@ -2862,9 +3066,57 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 </button>
               </div>
             )}
+            {stickerOpen && (
+              <div data-no-hide="true" className="mb-2 rounded-xl border border-slate-800 bg-[#171A21] p-2">
+                <div className="mb-2 flex items-center justify-between px-1 text-xs text-slate-400">
+                  <span>Çıkartmalar</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        (window as unknown as { lpPickingUntil?: number }).lpPickingUntil = Date.now() + 5 * 60 * 1000;
+                        gifInputRef.current?.click();
+                      }}
+                      className="min-h-[32px] rounded-lg border border-slate-700 px-2.5 font-semibold text-slate-200 hover:bg-slate-800"
+                    >
+                      GIF (galeriden)
+                    </button>
+                    <button type="button" aria-label="Çıkartmaları kapat" onClick={() => setStickerOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-slate-800">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  ref={gifInputRef}
+                  type="file"
+                  accept="image/gif,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    setStickerOpen(false);
+                    void handleFileChosen(e);
+                  }}
+                />
+                <div className="grid max-h-56 grid-cols-4 gap-2 overflow-y-auto sm:grid-cols-6">
+                  {STICKERS.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      aria-label={`Çıkartma ${st.t || st.e}`}
+                      onClick={() => {
+                        setStickerOpen(false);
+                        void handleSendSecretMessage(encodeStickerMessage(st.id));
+                      }}
+                      className="flex items-center justify-center rounded-xl p-1 transition-transform hover:scale-105 active:scale-95"
+                    >
+                      <StickerView s={st} small />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex items-end gap-2">
 
-              <div className="flex flex-1 items-end gap-2 rounded-xl border border-slate-800 bg-[#171A21] px-2 py-1.5 transition-colors focus-within:border-slate-600 focus-within:bg-[#1B1F27]">
+              <div className="flex min-w-0 flex-1 items-end gap-1 rounded-xl border border-slate-800 bg-[#171A21] px-2 py-1.5 transition-colors focus-within:border-slate-600 focus-within:bg-[#1B1F27]">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -2894,7 +3146,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
                       : 'Mesaj yazın...'
                   }
-                  className={`min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
+                  className={`min-h-[36px] min-w-0 flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
                 />
                 {/* Right side: the bottom-left corner is where the cover's 3-tap gear sits. */}
                 <div className={`relative shrink-0 ${recUi ? 'hidden' : ''}`}>
@@ -2955,6 +3207,16 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 </div>
                 <button
                   type="button"
+                  onClick={() => setStickerOpen((v) => !v)}
+                  disabled={!credentials}
+                  aria-label="Çıkartma ve GIF"
+                  title="Çıkartma ve GIF"
+                  className={`${recUi ? 'hidden' : 'flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${stickerOpen ? 'text-amber-300' : 'text-slate-400 hover:text-slate-100'}`}
+                >
+                  <Sticker className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={handlePickFile}
                   disabled={!credentials || !!uploadState}
                   aria-label="Dosya gönder"
@@ -3007,6 +3269,56 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             </div>
           </div>
         </footer>
+      )}
+
+      {starsOpen && (
+        <div
+          data-no-hide="true"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 backdrop-blur-sm sm:items-center"
+          onClick={() => setStarsOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="Yıldızlı mesajlar"
+            className="max-h-[80dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#171A21] p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="flex items-center gap-2 font-display text-base font-semibold text-slate-100">
+                <Star className="h-4 w-4 fill-amber-300 text-amber-300" /> Yıldızlı mesajlar
+              </h3>
+              <button type="button" aria-label="Kapat" onClick={() => setStarsOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {starredMsgs.length === 0 ? (
+              <p className="py-6 text-center text-xs leading-relaxed text-slate-400">
+                Henüz yıldızlı mesaj yok. Bir mesaja uzun basıp "Yıldızla"yı seç.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {[...starredMsgs].reverse().map((m) => (
+                  <li key={m.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStarsOpen(false);
+                        window.setTimeout(() => jumpToMessage(m.id), 150);
+                      }}
+                      className="w-full rounded-xl border border-slate-800 bg-[#111318] p-3 text-left hover:border-slate-600"
+                    >
+                      <div className="mb-1 flex justify-between text-[11px] text-slate-500">
+                        <span>{m.isOwn ? 'Sen' : m.senderAlias || 'Arkadaş'}</span>
+                        <span>{new Date(m.timestamp).toLocaleString('tr-TR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+                      </div>
+                      <div className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-slate-200">{replySnippet(m)}</div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Compact Room & Privacy Curtain Settings Sheet */}
@@ -3107,6 +3419,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             )}
 
             <EntryLockSettings />
+
+            <AppIconSettings />
 
             {/* Privacy Curtain Settings */}
             <div className="space-y-4 border-t border-slate-800 pt-4">
@@ -3473,6 +3787,8 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
   const [note, setNote] = useState<string | null>(null);
   const blobRef = useRef<Blob | null>(null);
   const isImage = /^image\/(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(meta.mime);
+  // Small GIFs show right away, like in other messengers.
+  const autoShow = /^image\/gif$/i.test(meta.mime) && meta.size <= 4 * 1024 * 1024;
 
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview);
@@ -3503,6 +3819,11 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
       onError(err instanceof Error ? err.message : 'Dosya alınamadı.');
     }
   };
+
+  useEffect(() => {
+    if (autoShow) void handleOpen();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div className="min-w-[200px] max-w-[280px]">

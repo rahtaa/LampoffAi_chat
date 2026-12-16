@@ -5,7 +5,7 @@ import { BioKind, bioLabel, biometricAuth, biometricKind, checkEntryPin, loadEnt
 const COOLDOWN_KEY = 'lampoff_entry_wait';
 
 /** Asked before the private room opens (when the entry lock is on). */
-export function EntryLockScreen({ onUnlock, onCancel }: { onUnlock: () => void; onCancel: () => void }) {
+export function EntryLockScreen({ onUnlock, onCancel }: { onUnlock: (decoy?: boolean) => void; onCancel: () => void }) {
   const lock = loadEntryLock();
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -67,11 +67,11 @@ export function EntryLockScreen({ onUnlock, onCancel }: { onUnlock: () => void; 
   const submit = async (value: string) => {
     if (value.length < 4 || busy) return;
     setBusy(true);
-    const ok = await checkEntryPin(value);
+    const res = await checkEntryPin(value);
     setBusy(false);
-    if (ok) {
+    if (res !== 'bad') {
       localStorage.removeItem(COOLDOWN_KEY);
-      onUnlock();
+      onUnlock(res === 'decoy');
       return;
     }
     fails.current += 1;
