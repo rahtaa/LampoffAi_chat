@@ -27,8 +27,12 @@ export const STICKERS: StickerDef[] = [
   { id: 'dusun', e: '🤔', t: 'Hmm', bg: 'from-teal-300 to-cyan-500' },
   { id: 'kalp', e: '❤️‍🔥', bg: 'from-orange-400 to-red-500' },
   { id: 'aglama', e: '😭', bg: 'from-sky-400 to-indigo-500' },
-  { id: 'harika', e: '🤩', t: 'Harika', bg: 'from-yellow-200 to-pink-400' },
 ];
+
+// Removed from the panel; old messages that used them still draw, without a caption.
+const RETIRED: Record<string, StickerDef> = {
+  harika: { id: 'harika', e: '🤩', bg: 'from-yellow-200 to-pink-400' },
+};
 
 export function encodeStickerMessage(id: string): string {
   return STICKER_MARKER + id;
@@ -37,5 +41,5 @@ export function encodeStickerMessage(id: string): string {
 export function parseStickerMessage(body: string): StickerDef | null {
   if (!body.startsWith(STICKER_MARKER)) return null;
   const id = body.slice(STICKER_MARKER.length).trim();
-  return STICKERS.find((s) => s.id === id) ?? null;
+  return STICKERS.find((s) => s.id === id) ?? RETIRED[id] ?? null;
 }
