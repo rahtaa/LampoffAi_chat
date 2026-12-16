@@ -54,6 +54,8 @@ import {
   Pause,
   Square,
   Plus,
+  Minus,
+  HelpCircle,
 } from 'lucide-react';
 import {
   ChannelConfig,
@@ -2058,6 +2060,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   };
 
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [callHelp, setCallHelp] = useState(false);
 
   // mode 'mine-here': clear my screen only (the other person keeps their copy).
   // mode 'mine-everywhere': delete MY messages on both devices; theirs stay.
@@ -2315,6 +2318,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       {voiceCall.callState !== 'idle' && (
         <div
           data-no-hide="true"
+          data-call-bar="true"
           className="border-b border-emerald-500/20 bg-[#151A1E]/95 px-4 py-2.5 backdrop-blur-md sm:px-6"
         >
           <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3">
@@ -2458,6 +2462,15 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   )}
                   <button
                     type="button"
+                    onClick={() => setCallHelp((v) => !v)}
+                    aria-label="Gizli arka plan bilgisi"
+                    title="Gizli arka plan bilgisi"
+                    className={`flex min-h-[38px] items-center rounded-xl border px-2.5 text-xs ${callHelp ? 'border-emerald-500/40 text-emerald-200' : 'border-slate-700 text-slate-400'} bg-[#171A21] hover:border-slate-600`}
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void voiceCall.hangup(true)}
                     className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-950/35 px-3.5 text-xs font-medium text-rose-200 hover:bg-rose-950/55"
                   >
@@ -2469,8 +2482,22 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             </div>
           </div>
 
-          {voiceCall.isVideo && voiceCall.callState !== 'ringing' && (
-            <CallVideoPanel
+
+          {callHelp && (
+          <p className="mx-auto mt-2 max-w-3xl border-t border-slate-800/80 pt-1.5 text-[11px] leading-relaxed text-slate-400">
+              <span className="font-semibold text-emerald-300/90">Gizli Arka Plan:</span> Gizle / Esc ile
+              AI ekranına geçseniz de görüşme görünmeden devam eder. AI ekranında kapatmak için{' '}
+              <span className="font-medium text-slate-200">ayarlar simgesine basılı tutun</span>, en alt
+              nota <span className="font-medium text-slate-200">çift dokunun</span> veya sohbete{' '}
+              <span className="font-mono text-slate-200">/kapat</span> yazın (mikrofon:{' '}
+              <span className="font-mono text-slate-200">/sessiz</span>).
+            </p>
+          )}
+        </div>
+      )}
+
+      {voiceCall.callState !== 'idle' && voiceCall.isVideo && voiceCall.callState !== 'ringing' && (
+            <CallFloatingWindow
               local={voiceCall.localStream}
               remote={voiceCall.remoteStream}
               cameraOff={voiceCall.cameraOff && !voiceCall.isSharing}
@@ -2479,17 +2506,6 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
               connected={voiceCall.callState === 'connected'}
               peerAlias={voiceCall.peerAlias}
             />
-          )}
-
-          <p className="mx-auto mt-2 max-w-3xl border-t border-slate-800/80 pt-1.5 text-[11px] leading-relaxed text-slate-400">
-            <span className="font-semibold text-emerald-300/90">Gizli Arka Plan:</span> Gizle / Esc ile
-            AI ekranına geçseniz de görüşme görünmeden devam eder. AI ekranında kapatmak için{' '}
-            <span className="font-medium text-slate-200">ayarlar simgesine basılı tutun</span>, en alt
-            nota <span className="font-medium text-slate-200">çift dokunun</span> veya sohbete{' '}
-            <span className="font-mono text-slate-200">/kapat</span> yazın (mikrofon:{' '}
-            <span className="font-mono text-slate-200">/sessiz</span>).
-          </p>
-        </div>
       )}
 
       {/* Main Content */}
@@ -3849,7 +3865,17 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
 SecretChatVault.displayName = 'SecretChatVault';
 
-function StreamVideo({ stream, muted, className }: { stream: MediaStream | null; muted: boolean; className: string }) {
+function StreamVideo({
+  stream,
+  muted,
+  className,
+  onDims,
+}: {
+  stream: MediaStream | null;
+  muted: boolean;
+  className: string;
+  onDims?: (w: number, h: number) => void;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -3857,10 +3883,41 @@ function StreamVideo({ stream, muted, className }: { stream: MediaStream | null;
     if (el.srcObject !== stream) el.srcObject = stream;
     if (stream) void el.play().catch(() => {});
   }, [stream]);
-  return <video ref={ref} autoPlay playsInline muted={muted} className={className} />;
+  const report = () => {
+    const el = ref.current;
+    if (el && onDims && el.videoWidth > 0 && el.videoHeight > 0) onDims(el.videoWidth, el.videoHeight);
+  };
+  return (
+    <video
+      ref={ref}
+      autoPlay
+      playsInline
+      muted={muted}
+      className={className}
+      onLoadedMetadata={report}
+      onResize={report}
+    />
+  );
 }
 
-function CallVideoPanel({
+type CallWinMode = 'mini' | 'normal' | 'big';
+const CALLWIN_KEY = 'lampoff_callwin';
+
+function readCallWin(): { mode?: CallWinMode; w?: number; x?: number; y?: number } {
+  try {
+    return JSON.parse(localStorage.getItem(CALLWIN_KEY) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The video of a call as a small floating window over the chat (like a picture-in-picture),
+ * so the messages stay readable during a call. Drag it anywhere; make it smaller / bigger with
+ * the -/+ buttons, the corner handle, a two-finger pinch or a double tap; tuck it away to a
+ * small pill and bring it back with one tap.
+ */
+function CallFloatingWindow({
   local,
   remote,
   cameraOff,
@@ -3878,18 +3935,205 @@ function CallVideoPanel({
   peerAlias: string;
 }) {
   const remoteHasVideo = Boolean(remote && remote.getVideoTracks().length > 0);
+  const localHasVideo = Boolean(local && local.getVideoTracks().length > 0);
+  const saved = useMemo(readCallWin, []);
+  const [view, setView] = useState(() => ({ vw: window.innerWidth, vh: window.innerHeight }));
+  const [mode, setMode] = useState<CallWinMode>(saved.mode || 'normal');
+  const [customW, setCustomW] = useState<number>(saved.w || Math.min(320, Math.round(window.innerWidth * 0.5)));
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(
+    typeof saved.x === 'number' && typeof saved.y === 'number' ? { x: saved.x, y: saved.y } : null
+  );
+  const [tucked, setTucked] = useState(false);
+  // First placement: just under the call bar, so its buttons (Bitir...) stay reachable.
+  const [topStart] = useState<number>(() => {
+    const bar = document.querySelector('[data-call-bar]');
+    return bar ? Math.round(bar.getBoundingClientRect().bottom) + 8 : 76;
+  });
+  const [aspect, setAspect] = useState<number>(() => (window.innerWidth < 640 ? 3 / 4 : 4 / 3)); // width / height
+
+  useEffect(() => {
+    const onResize = () => setView({ vw: window.innerWidth, vh: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (peerSharing) setAspect(16 / 9);
+  }, [peerSharing]);
+
+  const { vw, vh } = view;
+  const margin = 8;
+  const maxH = vh - 2 * margin;
+  let w =
+    mode === 'mini'
+      ? Math.min(140, vw * 0.38)
+      : mode === 'big'
+        ? Math.min(vw - 2 * margin, 980)
+        : Math.max(110, Math.min(customW, vw - 2 * margin));
+  let h = w / aspect;
+  if (h > maxH) {
+    h = maxH;
+    w = h * aspect;
+  }
+  w = Math.round(w);
+  h = Math.round(h);
+  const defX = vw - w - 12;
+  const defY = Math.min(topStart, vh - h - margin);
+  const clampX = (x: number) => Math.max(margin, Math.min(x, vw - w - margin));
+  const clampY = (y: number) => Math.max(margin, Math.min(y, vh - h - margin));
+  const x = mode === 'big' ? clampX((vw - w) / 2) : clampX(pos ? pos.x : defX);
+  const y = mode === 'big' ? clampY(Math.max(margin, (vh - h) / 2)) : clampY(pos ? pos.y : defY);
+  const onRightHalf = x + w / 2 > vw / 2;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CALLWIN_KEY, JSON.stringify({ mode, w: customW, x: pos?.x, y: pos?.y }));
+    } catch {
+      // ignore
+    }
+  }, [mode, customW, pos]);
+
+  // --- drag / pinch -------------------------------------------------------------
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{
+    kind: 'drag' | 'pinch' | 'resize';
+    sx: number;
+    sy: number;
+    x0: number;
+    y0: number;
+    w0: number;
+    right0: number;
+    d0: number;
+    moved: boolean;
+  } | null>(null);
+  const lastTap = useRef(0);
+
+  const startGesture = (kind: 'drag' | 'pinch' | 'resize', px: number, py: number) => {
+    const pts = [...pointers.current.values()];
+    const d0 = pts.length >= 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 1;
+    gesture.current = { kind, sx: px, sy: py, x0: x, y0: y, w0: w, right0: x + w, d0, moved: false };
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('button')) return;
+    e.stopPropagation();
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (target.closest('[data-callwin-resize]')) startGesture('resize', e.clientX, e.clientY);
+    else if (pointers.current.size >= 2) startGesture('pinch', e.clientX, e.clientY);
+    else startGesture('drag', e.clientX, e.clientY);
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g = gesture.current;
+    if (!g) return;
+    const dx = e.clientX - g.sx;
+    const dy = e.clientY - g.sy;
+    if (Math.abs(dx) + Math.abs(dy) > 5) g.moved = true;
+    if (!g.moved) return;
+    if (g.kind === 'drag') {
+      if (mode === 'big') return;
+      setPos({ x: clampX(g.x0 + dx), y: clampY(g.y0 + dy) });
+    } else if (g.kind === 'pinch') {
+      const pts = [...pointers.current.values()];
+      if (pts.length < 2) return;
+      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const nw = Math.max(110, Math.min(vw - 2 * margin, g.w0 * (d / g.d0)));
+      setMode('normal');
+      setCustomW(Math.round(nw));
+      setPos({ x: g.x0 + (g.w0 - nw) / 2, y: g.y0 });
+    } else {
+      // The corner handle sits on the side facing the middle of the screen; the other edge stays put.
+      const grow = onRightHalf ? -dx : dx;
+      const nw = Math.max(110, Math.min(vw - 2 * margin, g.w0 + Math.max(grow, dy * aspect)));
+      setMode('normal');
+      setCustomW(Math.round(nw));
+      setPos({ x: onRightHalf ? g.right0 - nw : g.x0, y: g.y0 });
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointers.current.delete(e.pointerId);
+    const g = gesture.current;
+    if (pointers.current.size === 0) {
+      gesture.current = null;
+      if (g && !g.moved && g.kind === 'drag') {
+        const now = Date.now();
+        if (now - lastTap.current < 320) {
+          setMode((m) => (m === 'big' ? 'normal' : 'big'));
+          lastTap.current = 0;
+        } else lastTap.current = now;
+      }
+    } else if (pointers.current.size === 1 && g?.kind === 'pinch') {
+      const p = [...pointers.current.values()][0];
+      startGesture('drag', p.x, p.y);
+    }
+  };
+
+  const smaller = () => setMode((m) => (m === 'big' ? 'normal' : 'mini'));
+  const bigger = () => setMode((m) => (m === 'mini' ? 'normal' : 'big'));
+
+  if (tucked) {
+    return (
+      <button
+        type="button"
+        data-no-hide="true"
+        onClick={() => setTucked(false)}
+        aria-label="Görüntüyü göster"
+        className="fixed z-30 flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-[#151A1E]/95 px-3 py-2 text-xs font-medium text-emerald-200 shadow-lg backdrop-blur-md"
+        style={{ right: 12, top: Math.min(topStart, vh - 48) }}
+      >
+        <Video className="h-3.5 w-3.5" />
+        <span className="max-w-[9rem] truncate">{peerAlias}</span>
+      </button>
+    );
+  }
+
+  const btn =
+    'flex h-7 w-7 items-center justify-center rounded-lg bg-black/55 text-slate-100 backdrop-blur-sm hover:bg-black/75 disabled:opacity-35';
   return (
-    <div className={`relative mx-auto mt-2.5 w-full overflow-hidden rounded-2xl border border-slate-800 bg-black ${peerSharing ? 'aspect-video max-h-[70dvh] max-w-5xl' : 'aspect-[3/4] max-h-[55dvh] max-w-md sm:aspect-video sm:max-w-3xl'}`}>
+    <div
+      data-no-hide="true"
+      role="dialog"
+      aria-label="Görüntülü görüşme penceresi"
+      className="group fixed z-30 select-none overflow-hidden rounded-2xl border border-slate-700/80 bg-black shadow-2xl shadow-black/60"
+      style={{ left: x, top: y, width: w, height: h, touchAction: 'none', cursor: mode === 'big' ? 'default' : 'grab' }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onTouchStart={(e) => e.stopPropagation()}
+    >
       {/* Sound plays through the hidden audio element; this one is picture only. */}
       {remoteHasVideo ? (
-        <StreamVideo stream={remote} muted className={`h-full w-full ${peerSharing ? 'object-contain' : 'object-cover'}`} />
+        <StreamVideo
+          stream={remote}
+          muted
+          className={`pointer-events-none h-full w-full ${peerSharing ? 'object-contain' : 'object-cover'}`}
+          onDims={(vw2, vh2) => !peerSharing && setAspect(Math.max(0.5, Math.min(2, vw2 / vh2)))}
+        />
       ) : (
-        <div className="flex h-full w-full items-center justify-center text-xs text-slate-500">
+        <div className="flex h-full w-full items-center justify-center px-2 text-center text-[11px] text-slate-400">
           {connected ? `${peerAlias} kamerasını açmadı` : 'Bağlanıyor...'}
         </div>
       )}
-      {local && local.getVideoTracks().length > 0 && (
-        <div className="absolute bottom-2.5 right-2.5 h-28 w-20 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-lg sm:h-32 sm:w-24">
+
+      {localHasVideo && mode !== 'mini' && (
+        <div
+          className="pointer-events-none absolute bottom-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-lg"
+          style={{
+            width: Math.round(w * 0.28),
+            height: Math.round(w * 0.28 * (4 / 3)),
+            ...(onRightHalf ? { right: 8 } : { left: 8 }),
+          }}
+        >
           {cameraOff ? (
             <div className="flex h-full w-full items-center justify-center">
               <VideoOff className="h-4 w-4 text-slate-500" />
@@ -3897,6 +4141,40 @@ function CallVideoPanel({
           ) : (
             <StreamVideo stream={local} muted className={`h-full w-full ${sharing ? 'object-contain' : '-scale-x-100 object-cover'}`} />
           )}
+        </div>
+      )}
+
+      <div className="absolute inset-x-0 top-0 flex items-center justify-between gap-1 bg-gradient-to-b from-black/70 to-transparent p-1.5">
+        {mode !== 'mini' ? (
+          <span className="min-w-0 truncate pl-1 text-[11px] font-medium text-slate-100">{peerAlias}</span>
+        ) : (
+          <span />
+        )}
+        <div className="flex shrink-0 items-center gap-1">
+          <button type="button" onClick={smaller} disabled={mode === 'mini'} aria-label="Küçült" title="Küçült" className={btn}>
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" onClick={bigger} disabled={mode === 'big'} aria-label="Büyüt" title="Büyüt" className={btn}>
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" onClick={() => setTucked(true)} aria-label="Görüntüyü gizle" title="Görüntüyü gizle (görüşme devam eder)" className={btn}>
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {mode !== 'big' && (
+        <div
+          data-callwin-resize="true"
+          aria-hidden="true"
+          title="Boyutlandır"
+          className={`absolute bottom-0 h-6 w-6 ${onRightHalf ? 'left-0 cursor-nesw-resize' : 'right-0 cursor-nwse-resize'}`}
+        >
+          <div
+            className={`absolute bottom-1 h-3 w-3 border-b-2 border-slate-300/80 ${
+              onRightHalf ? 'left-1 border-l-2 rounded-bl' : 'right-1 border-r-2 rounded-br'
+            }`}
+          />
         </div>
       )}
     </div>

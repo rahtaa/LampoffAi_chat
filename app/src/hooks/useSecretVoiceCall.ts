@@ -54,6 +54,13 @@ async function loadIceServers(): Promise<void> {
 }
 void loadIceServers();
 
+/** True when a TURN relay is configured (needed when the two devices cannot reach each other directly). */
+export function hasRelayServer(): boolean {
+  return (RTC_CONFIG.iceServers || []).some((srv) =>
+    (Array.isArray(srv.urls) ? srv.urls : [srv.urls]).some((u) => /^turns?:/i.test(String(u)))
+  );
+}
+
 export function useSecretVoiceCall({
   credentials,
   deviceId,
@@ -87,6 +94,11 @@ export function useSecretVoiceCall({
   const activeCallIdRef = useRef<string | null>(null);
   const callStateRef = useRef<VoiceCallState>('idle');
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  // Same person on several devices (iPhone + Mac): the first device that answers takes the call,
+  // the others stop ringing, and signals from them are ignored.
+  const peerDeviceRef = useRef<string | null>(null);
+  const dismissedCallsRef = useRef<Set<string>>(new Set());
+  const earlyIceRef = useRef<{ callId: string; list: RTCIceCandidateInit[] }>({ callId: '', list: [] });
   const outgoingIceBatchRef = useRef<RTCIceCandidateInit[]>([]);
   const iceFlushTimerRef = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
@@ -185,6 +197,7 @@ export function useSecretVoiceCall({
     endReasonRef.current = null;
     callWasVideoRef.current = false;
     isCallerRef.current = false;
+    peerDeviceRef.current = null;
     if (iceFlushTimerRef.current !== null) {
       window.clearTimeout(iceFlushTimerRef.current);
       iceFlushTimerRef.current = null;
@@ -309,7 +322,14 @@ export function useSecretVoiceCall({
               if (activeCallIdRef.current !== callId) return;
               const c = pc.connectionState;
               if (c !== 'connected') {
-                onError('Görüşme bağlantısı koptu.');
+                const everConnected = Boolean(connectedAtRef.current);
+                onError(
+                  everConnected
+                    ? 'Görüşme bağlantısı koptu.'
+                    : hasRelayServer()
+                      ? 'Görüşme bağlanamadı: iki cihaz birbirine ulaşamadı. İnternetinizi kontrol edip tekrar deneyin.'
+                      : 'Görüşme bağlanamadı: iki cihaz farklı ağlarda birbirine doğrudan ulaşamıyor. Sunucuya TURN aktarıcısı eklenmeli.'
+                );
                 cleanupMediaAndPeer();
               }
             }, callStateRef.current === 'connected' ? 90000 : 30000);
@@ -483,6 +503,24 @@ export function useSecretVoiceCall({
     },
     [cleanupMediaAndPeer, credentials, incomingOffer, sendEncryptedSignal]
   );
+
+  // Watchdog: a call that never gets past "connecting" (ICE stuck in 'checking') ends with a clear reason
+  // instead of a black picture forever.
+  const hangupRef = useRef(hangup);
+  hangupRef.current = hangup;
+  useEffect(() => {
+    if (callState !== 'connecting') return;
+    const t = window.setTimeout(() => {
+      if (callStateRef.current !== 'connecting') return;
+      onError(
+        hasRelayServer()
+          ? 'Görüşme bağlanamadı: iki cihaz birbirine ulaşamadı. İnternetinizi kontrol edip tekrar deneyin.'
+          : 'Görüşme bağlanamadı: iki cihaz farklı ağlarda birbirine doğrudan ulaşamıyor. Sunucuya TURN aktarıcısı eklenmeli.'
+      );
+      void hangupRef.current(true);
+    }, 40000);
+    return () => window.clearTimeout(t);
+  }, [callState, onError]);
 
   const toggleMute = useCallback(() => {
     const stream = localStreamRef.current;
@@ -778,6 +816,29 @@ export function useSecretVoiceCall({
 
       const callId = payload.callId;
       if (!callId) return;
+      if (dismissedCallsRef.current.has(callId)) return; // answered on another device of the same person
+      if (
+        payload.t === 'call-answer' &&
+        activeCallIdRef.current === callId &&
+        callStateRef.current === 'ringing' &&
+        !isCallerRef.current
+      ) {
+        // Another device of the same person answered this call: stop ringing here.
+        dismissedCallsRef.current.add(callId);
+        setIncomingOffer(null);
+        cleanupMediaAndPeer();
+        return;
+      }
+      // Once the call is set up, only the device on the other end may steer it.
+      if (
+        activeCallIdRef.current === callId &&
+        peerDeviceRef.current &&
+        payload.s &&
+        payload.s !== peerDeviceRef.current &&
+        payload.t !== 'call-hold'
+      ) {
+        return;
+      }
 
       if (payload.t === 'call-offer' && activeCallIdRef.current === callId && pcRef.current && callStateRef.current !== 'ringing') {
         // Same call, new offer: the other side turned on video or restarted the connection.
@@ -795,6 +856,17 @@ export function useSecretVoiceCall({
 
       if (payload.t === 'call-hold') {
         if (activeCallIdRef.current !== callId) return;
+        if (typeof payload.b === 'string' && payload.b.startsWith('taken:')) {
+          // The caller says which device answered. Every other device of the callee steps out quietly.
+          const winner = payload.b.slice(6);
+          if (!isCallerRef.current && winner && winner !== deviceId) {
+            dismissedCallsRef.current.add(callId);
+            setIncomingOffer(null);
+            cleanupMediaAndPeer();
+          }
+          return;
+        }
+        if (peerDeviceRef.current && payload.s && payload.s !== peerDeviceRef.current) return;
         if (payload.b === 'screen-on' || payload.b === 'screen-off') setPeerSharing(payload.b === 'screen-on');
         else setPeerOnHold(payload.b === 'on');
         return;
@@ -809,7 +881,10 @@ export function useSecretVoiceCall({
           return;
         }
         activeCallIdRef.current = callId;
-        pendingIceRef.current = [];
+        peerDeviceRef.current = payload.s || null;
+        // Candidates that overtook the (longer, multi-part) offer are kept, not lost.
+        pendingIceRef.current = earlyIceRef.current.callId === callId ? earlyIceRef.current.list : [];
+        earlyIceRef.current = { callId: '', list: [] };
         setIncomingOffer({
           callId,
           peerAlias: payload.n || 'Arkadaş',
@@ -826,8 +901,13 @@ export function useSecretVoiceCall({
       }
 
       if (payload.t === 'call-answer') {
+        if (activeCallIdRef.current !== callId) return;
         const pc = pcRef.current;
-        if (!pc || activeCallIdRef.current !== callId) return;
+        if (!pc) return;
+        if (isCallerRef.current && !peerDeviceRef.current && payload.s) {
+          peerDeviceRef.current = payload.s;
+          if (credentials) void sendEncryptedSignal(credentials, 'call-hold', callId, `taken:${payload.s}`).catch(() => {});
+        }
         try {
           const wasReneg = renegotiatingRef.current && callStateRef.current === 'connected';
           renegotiatingRef.current = false;
@@ -850,7 +930,20 @@ export function useSecretVoiceCall({
       }
 
       if (payload.t === 'call-ice') {
-        if (activeCallIdRef.current !== callId) return;
+        if (activeCallIdRef.current !== callId) {
+          if (callStateRef.current === 'idle' && callId) {
+            try {
+              const early = JSON.parse(payload.b) as RTCIceCandidateInit[];
+              if (Array.isArray(early)) {
+                if (earlyIceRef.current.callId !== callId) earlyIceRef.current = { callId, list: [] };
+                earlyIceRef.current.list.push(...early.slice(0, 40));
+              }
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
         try {
           const candidates = JSON.parse(payload.b) as RTCIceCandidateInit[];
           if (!Array.isArray(candidates)) return;
@@ -882,6 +975,8 @@ export function useSecretVoiceCall({
         if (payload.t === 'call-reject' && callStateRef.current === 'calling') {
           endReasonRef.current = 'rejected';
           onError(`${payload.n || 'Karşı taraf'} aramayı reddetti.`);
+          // Declined on one device: let the person's other devices stop ringing too.
+          if (credentials) void sendEncryptedSignal(credentials, 'call-hangup', callId, '').catch(() => {});
         }
         cleanupMediaAndPeer();
       }
@@ -898,6 +993,7 @@ export function useSecretVoiceCall({
 
   return {
     callState,
+    hasRelay: hasRelayServer(),
     peerAlias,
     isMuted,
     elapsedSeconds,
