@@ -9,6 +9,7 @@ import {
 } from '../lib/crypto';
 import { publishEncryptedMessage } from '../lib/ntfy';
 import { RELAY_URL } from '../lib/config';
+import { MIC_CONSTRAINTS, processMic, stopMicProcessing } from '../lib/micProcess';
 
 export type VoiceCallState = 'idle' | 'calling' | 'ringing' | 'connecting' | 'connected';
 
@@ -205,6 +206,7 @@ export function useSecretVoiceCall({
     outgoingIceBatchRef.current = [];
     pendingIceRef.current = [];
 
+    stopMicProcessing();
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => {
         track.stop();
@@ -358,11 +360,7 @@ export function useSecretVoiceCall({
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       throw new Error('Bu cihazda mikrofon erişimi kullanılamıyor.');
     }
-    const audio: MediaTrackConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    };
+    const audio: MediaTrackConstraints = MIC_CONSTRAINTS;
     if (wantVideo) {
       facingRef.current = 'user';
       try {
@@ -402,7 +400,9 @@ export function useSecretVoiceCall({
 
       const pc = createPeerConnection(credentials, callId);
       pcRef.current = pc;
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track.kind === 'audio' ? await processMic(track) : track, stream);
+      }
 
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: hasVideo });
       await pc.setLocalDescription(offer);
@@ -444,7 +444,9 @@ export function useSecretVoiceCall({
 
       const pc = createPeerConnection(credentials, callId);
       pcRef.current = pc;
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track.kind === 'audio' ? await processMic(track) : track, stream);
+      }
 
       await pc.setRemoteDescription({ type: 'offer', sdp });
 
@@ -615,13 +617,13 @@ export function useSecretVoiceCall({
       if (!stream || !pc || !old || old.readyState !== 'ended') return;
       try {
         const fresh = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          audio: MIC_CONSTRAINTS,
           video: false,
         });
         const t = fresh.getAudioTracks()[0];
         t.enabled = !isMutedRef.current;
         const sender = pc.getSenders().find((x) => x.track?.kind === 'audio');
-        if (sender) await sender.replaceTrack(t);
+        if (sender) await sender.replaceTrack(await processMic(t));
         stream.removeTrack(old);
         stream.addTrack(t);
         setLocalStream(new MediaStream(stream.getTracks()));
