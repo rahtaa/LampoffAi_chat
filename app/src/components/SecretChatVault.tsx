@@ -3224,7 +3224,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             )}
             <div className="flex items-end gap-2">
 
-              <div className="flex min-w-0 flex-1 items-end gap-1 rounded-xl border border-slate-800 bg-[#171A21] px-2 py-1.5 transition-colors focus-within:border-slate-600 focus-within:bg-[#1B1F27]">
+              <div className="flex min-w-0 flex-1 flex-col rounded-2xl border border-slate-700/80 bg-[#171A21] px-2.5 pb-2 pt-2 shadow-lg shadow-black/20 transition-colors focus-within:border-slate-500 focus-within:bg-[#1B1F27]">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -3232,7 +3232,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   onChange={(e) => void handleFileChosen(e)}
                 />
                 {recUi && (
-                  <div className="flex min-h-[36px] flex-1 items-center gap-2.5 py-1.5 text-sm" aria-live="polite">
+                  <div className="flex min-h-[48px] items-center gap-2.5 px-1.5 py-1.5 text-sm" aria-live="polite">
                     <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500" />
                     <span className="font-mono tabular-nums text-slate-100">{formatDuration(recUi.ms)}</span>
                     <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-700">
@@ -3256,18 +3256,20 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
                       : 'Mesaj yazın...'
                   }
-                  className={`min-h-[36px] min-w-0 flex-1 resize-none bg-transparent py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
+                  className={`min-h-[48px] w-full resize-none bg-transparent px-1.5 py-1.5 text-[15px] leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
                 />
-                {/* Right side: the bottom-left corner is where the cover's 3-tap gear sits. */}
-                <div ref={attachMenuRef} className={`relative shrink-0 ${recUi ? 'hidden' : ''}`}>
-                  {/* Phones: one "+" instead of three buttons, so the text box stays wide. */}
+                <div className="mt-1 flex items-center gap-1">
+                  <div className={`flex min-w-0 flex-1 items-center gap-1 ${recUi ? 'invisible' : ''}`}>
+                {/* Bottom row, left: "+" (and on wide screens the direct buttons). */}
+                <div ref={attachMenuRef} className="relative flex shrink-0 items-center gap-1">
+                  
                   <button
                     type="button"
                     onClick={() => setPlusOpen((v) => !v)}
                     disabled={!credentials}
                     aria-label="Ekle"
                     title="Ekle"
-                    className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 sm:hidden ${
+                    className={`flex h-9 w-9 items-center justify-center rounded-full border border-slate-700/80 transition-colors hover:bg-[#232833] disabled:opacity-35 ${
                       plusOpen || stickerOpen || liveShareId ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
                     }`}
                   >
@@ -3276,7 +3278,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   {plusOpen && (
                     <>
                       <div className="fixed inset-0 z-40" onClick={() => setPlusOpen(false)} />
-                      <div role="menu" className="absolute bottom-11 right-0 z-50 w-52 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl">
+                      <div role="menu" className="absolute bottom-11 left-0 z-50 w-52 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl">
                         <button type="button" role="menuitem" disabled={!!uploadState} onClick={() => { setPlusOpen(false); handlePickFile(); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
                           <Paperclip className="h-4 w-4 text-slate-400" /> Fotoğraf / dosya
                         </button>
@@ -3306,7 +3308,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       <div className="fixed inset-0 z-40" onClick={() => setLocMenuOpen(false)} />
                       <div
                         role="menu"
-                        className="absolute bottom-11 right-0 z-50 w-56 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl"
+                        className="absolute bottom-11 left-0 z-50 w-56 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl"
                       >
                         <button type="button" role="menuitem" onClick={() => void handleShareLocation(0)} className="block w-full px-3 py-2.5 text-left hover:bg-[#262B36]">
                           Şu anki konumu gönder
@@ -3364,6 +3366,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
+                  </div>
                 {!draft.trim() && !editingId && voiceSupported() && fileTransferAvailable() ? (
                   <button
                     type="button"
@@ -3376,11 +3379,11 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                     aria-label="Sesli mesaj (basılı tut)"
                     title="Basılı tut, konuş, bırak"
                     style={{ touchAction: 'none' }}
-                    className={`flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-lg transition-all disabled:opacity-35 ${
+                    className={`flex h-10 w-10 shrink-0 select-none items-center justify-center rounded-full transition-all disabled:opacity-35 ${
                       recUi ? 'scale-125 bg-rose-500 text-white' : 'bg-slate-200 text-slate-900 hover:bg-white'
                     }`}
                   >
-                    <Mic className="h-4 w-4" />
+                    <Mic className="h-5 w-5" />
                   </button>
                 ) : (
                 <button
@@ -3388,11 +3391,12 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   onClick={() => (editingId ? void handleSaveEdit() : void handleSendSecretMessage())}
                   disabled={!draft.trim() || isSending || !credentials}
                   aria-label="Mesaj gönder"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35"
                 >
-                  <ArrowUp className="h-4 w-4" />
+                  <ArrowUp className="h-5 w-5" />
                 </button>
                 )}
+                </div>
               </div>
               {/* Right side on purpose: the cover's 3-tap gear is bottom-left, so leaving the
                   room never lands an extra tap on it. */}
