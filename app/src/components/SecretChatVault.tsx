@@ -3225,7 +3225,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             )}
             <div className="flex items-end gap-2">
 
-              <div className="flex min-w-0 flex-1 flex-col rounded-2xl border border-slate-700/80 bg-[#171A21] px-2.5 pb-2 pt-2 shadow-lg shadow-black/20 transition-colors focus-within:border-slate-500 focus-within:bg-[#1B1F27]">
+              <div className="flex min-w-0 flex-1 flex-col rounded-3xl border border-slate-700/80 bg-[#171A21] px-3 pb-2.5 pt-2.5 shadow-lg sm:rounded-2xl sm:px-2.5 sm:pb-2 sm:pt-2 shadow-black/20 transition-colors focus-within:border-slate-500 focus-within:bg-[#1B1F27]">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -3257,7 +3257,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
                       : 'Mesaj yazın...'
                   }
-                  className={`min-h-[48px] w-full resize-none bg-transparent px-1.5 py-1.5 text-[15px] leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
+                  className={`min-h-[72px] w-full resize-none bg-transparent px-1.5 py-1.5 text-[17px] leading-relaxed sm:min-h-[48px] sm:text-[15px] text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
                 />
                 <div className="mt-1 flex items-center gap-1">
                   <div className={`flex min-w-0 flex-1 items-center gap-1 ${recUi ? 'invisible' : ''}`}>
@@ -3270,7 +3270,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                     disabled={!credentials}
                     aria-label="Ekle"
                     title="Ekle"
-                    className={`flex h-9 w-9 items-center justify-center rounded-full border border-slate-700/80 transition-colors hover:bg-[#232833] disabled:opacity-35 ${
+                    className={`flex h-11 w-11 items-center justify-center rounded-full border border-slate-700/80 sm:h-9 sm:w-9 transition-colors hover:bg-[#232833] disabled:opacity-35 ${
                       plusOpen || stickerOpen || liveShareId ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
                     }`}
                   >
@@ -3279,7 +3279,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   {plusOpen && (
                     <>
                       <div className="fixed inset-0 z-40" onClick={() => setPlusOpen(false)} />
-                      <div role="menu" className="absolute bottom-11 left-0 z-50 w-52 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl">
+                      <div role="menu" className="absolute bottom-12 left-0 z-50 w-56 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl">
                         <button type="button" role="menuitem" disabled={!!uploadState} onClick={() => { setPlusOpen(false); handlePickFile(); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
                           <Paperclip className="h-4 w-4 text-slate-400" /> Fotoğraf / dosya
                         </button>
@@ -3368,6 +3368,16 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   <Paperclip className="h-4 w-4" />
                 </button>
                   </div>
+                {/* Phones: the "back to AI" button sits inside the box, so the box gets the full width. */}
+                <button
+                  type="button"
+                  onClick={handlePanicHide}
+                  title="AI kısmına geç"
+                  aria-label="AI kısmına geç"
+                  className={`${recUi ? 'hidden' : 'flex'} h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 sm:hidden`}
+                >
+                  <EyeOff className="h-5 w-5" />
+                </button>
                 {!draft.trim() && !editingId && voiceSupported() && fileTransferAvailable() ? (
                   <button
                     type="button"
@@ -3380,7 +3390,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                     aria-label="Sesli mesaj (basılı tut)"
                     title="Basılı tut, konuş, bırak"
                     style={{ touchAction: 'none' }}
-                    className={`flex h-10 w-10 shrink-0 select-none items-center justify-center rounded-full transition-all disabled:opacity-35 ${
+                    className={`flex h-12 w-12 shrink-0 select-none items-center justify-center rounded-full transition-all sm:h-10 sm:w-10 disabled:opacity-35 ${
                       recUi ? 'scale-125 bg-rose-500 text-white' : 'bg-slate-200 text-slate-900 hover:bg-white'
                     }`}
                   >
@@ -3392,7 +3402,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   onClick={() => (editingId ? void handleSaveEdit() : void handleSendSecretMessage())}
                   disabled={!draft.trim() || isSending || !credentials}
                   aria-label="Mesaj gönder"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35 sm:h-10 sm:w-10"
                 >
                   <ArrowUp className="h-5 w-5" />
                 </button>
@@ -3406,7 +3416,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 onClick={handlePanicHide}
                 title="AI kısmına geç"
                 aria-label="AI kısmına geç"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] hover:text-slate-100"
+                className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] hover:text-slate-100 sm:flex"
               >
                 <EyeOff className="h-5 w-5" />
               </button>
