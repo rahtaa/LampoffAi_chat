@@ -465,6 +465,9 @@ export function useSecretVoiceCall({
       await pc.setLocalDescription(answer);
 
       await sendEncryptedSignal(credentials, 'call-answer', callId, answer.sdp || '');
+      // Tell the person's other devices (same room) that this one took the call, so they stop
+      // ringing even when the caller runs an older app that does not send this itself.
+      void sendEncryptedSignal(credentials, 'call-hold', callId, `taken:${deviceId}`).catch(() => {});
     } catch (err: unknown) {
       onError(err instanceof Error ? err.message : 'Görüşme kabul edilemedi.');
       try {
@@ -481,6 +484,7 @@ export function useSecretVoiceCall({
     incomingOffer,
     onError,
     sendEncryptedSignal,
+    deviceId,
   ]);
 
   const hangup = useCallback(
@@ -505,6 +509,20 @@ export function useSecretVoiceCall({
     },
     [cleanupMediaAndPeer, credentials, incomingOffer, sendEncryptedSignal]
   );
+
+  // Ringing never goes on forever: after 45 s this device stops ringing quietly (no reject is sent,
+  // so the call can still be answered on another device).
+  useEffect(() => {
+    if (callState !== 'ringing') return;
+    const ringingId = activeCallIdRef.current;
+    const t = window.setTimeout(() => {
+      if (callStateRef.current !== 'ringing' || activeCallIdRef.current !== ringingId) return;
+      if (ringingId) dismissedCallsRef.current.add(ringingId);
+      setIncomingOffer(null);
+      cleanupMediaAndPeer();
+    }, 45000);
+    return () => window.clearTimeout(t);
+  }, [callState, cleanupMediaAndPeer]);
 
   // Watchdog: a call that never gets past "connecting" (ICE stuck in 'checking') ends with a clear reason
   // instead of a black picture forever.
