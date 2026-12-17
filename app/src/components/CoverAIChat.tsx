@@ -17,6 +17,7 @@ import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
 import { API_BASE } from '../lib/config';
 import { generateCoverReply } from '../lib/coverReplies';
+import { CoverSettingsSheet, styleHint } from './CoverSettingsSheet';
 
 interface CoverAIChatProps {
   theme: 'light' | 'dark';
@@ -100,6 +101,8 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
   const footerTapTimeRef = useRef<number>(0);
   const noticeTimerRef = useRef<number | null>(null);
   const secretTapRef = useRef({ count: 0, last: 0 });
+  const settingsTimerRef = useRef<number | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     saveCoverMessages(messages);
@@ -255,7 +258,10 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
           headers: { 'Content-Type': 'application/json' },
           signal: AbortSignal.timeout(ms),
           body: JSON.stringify({
-            messages: nextHistory.slice(-20).map((m) => ({ role: m.role, content: m.content })),
+            messages: nextHistory.slice(-20).map((m, i, arr) => ({
+              role: m.role,
+              content: i === arr.length - 1 && m.role === 'user' ? m.content + styleHint() : m.content,
+            })),
           }),
         });
       let res = await ask(45000);
@@ -324,14 +330,28 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
   };
 
   // Gizli sohbet: Ayarlar dişlisine hızlıca 3 kez basınca açılır
+  // One tap: an ordinary settings sheet (opens a moment later, so the 3 quick taps that
+  // open the private room never show it). Three quick taps: the private room.
   const handleSettingsTap = () => {
     const now = Date.now();
     const tap = secretTapRef.current;
     tap.count = now - tap.last < 1000 ? tap.count + 1 : 1;
     tap.last = now;
+    if (settingsTimerRef.current !== null) {
+      window.clearTimeout(settingsTimerRef.current);
+      settingsTimerRef.current = null;
+    }
     if (tap.count >= 3) {
       tap.count = 0;
+      setSettingsOpen(false);
       onOpenSecret();
+      return;
+    }
+    if (tap.count === 1) {
+      settingsTimerRef.current = window.setTimeout(() => {
+        settingsTimerRef.current = null;
+        if (secretTapRef.current.count === 1) setSettingsOpen(true);
+      }, 650);
     }
   };
 
@@ -591,6 +611,18 @@ export const CoverAIChat: React.FC<CoverAIChatProps> = ({
             'Lampoff AI yanıtları bilgilendirme amaçlıdır. Önemli bilgileri doğrulayın.'}
         </p>
       </footer>
+      {settingsOpen && (
+        <CoverSettingsSheet
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          hasChat={messages.length > 0}
+          onClearChat={() => {
+            handleNewChat();
+            setSettingsOpen(false);
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 };
