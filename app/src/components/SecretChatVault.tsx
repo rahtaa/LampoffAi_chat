@@ -4196,9 +4196,13 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
   const [fullView, setFullView] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const blobRef = useRef<Blob | null>(null);
-  const isImage = /^image\/(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(meta.mime);
+  // Some phones (iPhone photos) send no or a generic type: go by the file name then.
+  const extMime: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif' };
+  const ext = (meta.name.split('.').pop() || '').toLowerCase();
+  const mime = /^image\//i.test(meta.mime) ? meta.mime : extMime[ext] || meta.mime;
+  const isImage = /^image\/(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(mime);
   // Pictures and GIFs up to 4 MB show right away, like in any messenger.
-  const autoShow = /^image\/(gif|png|jpe?g|webp)$/i.test(meta.mime) && meta.size <= 4 * 1024 * 1024;
+  const autoShow = /^image\/(gif|png|jpe?g|webp|avif)$/i.test(mime) && meta.size <= 4 * 1024 * 1024;
 
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview);
@@ -4236,7 +4240,7 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
   }, []);
 
   return (
-    <div className="min-w-[200px] max-w-[280px]">
+    <div className={preview ? 'w-[min(360px,72vw)]' : 'min-w-[200px] max-w-[280px]'}>
       {preview && (
         <button
           type="button"
@@ -4244,7 +4248,7 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
           aria-label="Resmi büyüt"
           className="mb-2 block w-full cursor-zoom-in"
         >
-          <img src={preview} alt={meta.name} className="max-h-72 w-full rounded-lg object-contain" />
+          <img src={preview} alt={meta.name} className="max-h-[60vh] w-full rounded-lg object-contain" />
         </button>
       )}
       {preview && fullView && createPortal(
