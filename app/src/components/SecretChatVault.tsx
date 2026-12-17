@@ -115,6 +115,7 @@ import { VoiceCard } from './VoiceCard';
 import { StickerView } from './StickerView';
 import { encodeStickerMessage, parseStickerMessage, STICKERS } from '../lib/stickers';
 import { EntryLockSettings } from './EntryLockSettings';
+import { MicSettings } from './MicSettings';
 import { showPresenceEnabled } from '../lib/appLock';
 import { AppIconSettings } from './AppIconSettings';
 import { formatDuration, startVoiceRecording, voiceFileName, voiceSupported, VoiceRecording } from '../lib/voice';
@@ -3562,6 +3563,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             )}
 
             <EntryLockSettings />
+
+            <div className="border-t border-slate-800 pt-4">
+              <MicSettings />
+            </div>
 
             <AppIconSettings />
 

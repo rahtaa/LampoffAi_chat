@@ -1,43 +1,89 @@
 /**
- * Calmer microphone for calls: the browser's own noise suppression and echo cancellation,
- * no automatic gain (it pumped up every background noise), a little less level, and a soft
- * noise gate that turns the microphone down while nobody speaks.
+ * Call microphone, set by the person in Ayarlar > Mikrofon:
+ *  - level: 20..150 % (a gain node; can change during a call)
+ *  - noise: 'ai'  = RNNoise neural noise removal (like Krisp/Discord) + browser echo cancellation
+ *           'std' = the browser's own noise suppression
+ *           'off' = only echo cancellation
+ * No automatic gain and no ducking between words.
  */
-export const MIC_CONSTRAINTS: MediaTrackConstraints & { voiceIsolation?: boolean } = {
-  echoCancellation: true,
-  noiseSuppression: true,
-  autoGainControl: false,
-  channelCount: 1,
-  voiceIsolation: true,
-};
+import { RnnoiseWorkletNode, loadRnnoise } from '@sapphi-red/web-noise-suppressor';
+import rnnoiseWorkletPath from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url';
+import rnnoiseWasmPath from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url';
+import rnnoiseSimdWasmPath from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url';
 
-const OPEN_GAIN = 0.8; // while speaking
-const CLOSED_GAIN = 0.12; // between words: background noise much quieter, but not cut off hard
-const THRESHOLD = 0.012; // RMS, about -38 dBFS
-const HOLD_MS = 350;
+export type NoiseMode = 'ai' | 'std' | 'off';
+export interface MicSettings {
+  level: number; // percent
+  noise: NoiseMode;
+}
+const KEY = 'lampoff_mic';
+const DEFAULTS: MicSettings = { level: 100, noise: 'ai' };
+
+export function getMicSettings(): MicSettings {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) || '{}') as Partial<MicSettings>;
+    const level = typeof v.level === 'number' ? Math.max(20, Math.min(150, v.level)) : DEFAULTS.level;
+    const noise: NoiseMode = v.noise === 'std' || v.noise === 'off' || v.noise === 'ai' ? v.noise : DEFAULTS.noise;
+    return { level, noise };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+let gainNode: GainNode | null = null;
+
+export function setMicSettings(next: MicSettings): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  if (gainNode) gainNode.gain.setTargetAtTime(next.level / 100, gainNode.context.currentTime, 0.05);
+}
+
+export function micConstraints(): MediaTrackConstraints {
+  const { noise } = getMicSettings();
+  return {
+    echoCancellation: true,
+    noiseSuppression: noise === 'std',
+    autoGainControl: false,
+    channelCount: 1,
+  };
+}
 
 let ctx: AudioContext | null = null;
-let timer: number | null = null;
+let rnnoiseWasm: Promise<ArrayBuffer> | null = null;
 
 export function stopMicProcessing(): void {
-  if (timer !== null) {
-    window.clearInterval(timer);
-    timer = null;
-  }
+  gainNode = null;
   if (ctx) {
     void ctx.close().catch(() => {});
     ctx = null;
   }
 }
 
+async function addRnnoise(c: AudioContext): Promise<AudioNode | null> {
+  try {
+    if (!c.audioWorklet) return null;
+    if (!rnnoiseWasm) rnnoiseWasm = loadRnnoise({ url: rnnoiseWasmPath, simdUrl: rnnoiseSimdWasmPath });
+    const wasmBinary = await rnnoiseWasm;
+    await c.audioWorklet.addModule(rnnoiseWorkletPath);
+    return new RnnoiseWorkletNode(c, { wasmBinary, maxChannels: 1 });
+  } catch {
+    rnnoiseWasm = null;
+    return null;
+  }
+}
+
 /** Returns the track to send. Falls back to the raw track when Web Audio cannot run. */
 export async function processMic(raw: MediaStreamTrack): Promise<MediaStreamTrack> {
   stopMicProcessing();
+  const settings = getMicSettings();
   try {
     const AC: typeof AudioContext | undefined =
       window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return raw;
-    const c = new AC();
+    const c = new AC({ sampleRate: 48000 }); // RNNoise works at 48 kHz
     if (c.state !== 'running') {
       await Promise.race([c.resume().catch(() => {}), new Promise((r) => setTimeout(r, 600))]);
     }
@@ -46,33 +92,23 @@ export async function processMic(raw: MediaStreamTrack): Promise<MediaStreamTrac
       return raw;
     }
     const src = c.createMediaStreamSource(new MediaStream([raw]));
-    const analyser = c.createAnalyser();
-    analyser.fftSize = 512;
     const gain = c.createGain();
-    gain.gain.value = OPEN_GAIN;
+    gain.gain.value = settings.level / 100;
     const dest = c.createMediaStreamDestination();
-    src.connect(analyser);
-    src.connect(gain);
-    gain.connect(dest);
-    const buf = new Float32Array(analyser.fftSize);
-    let lastVoice = performance.now();
-    let open = true;
-    timer = window.setInterval(() => {
-      analyser.getFloatTimeDomainData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-      const rms = Math.sqrt(sum / buf.length);
-      const now = performance.now();
-      if (rms > THRESHOLD) lastVoice = now;
-      const shouldOpen = now - lastVoice < HOLD_MS;
-      if (shouldOpen !== open) {
-        open = shouldOpen;
-        gain.gain.setTargetAtTime(open ? OPEN_GAIN : CLOSED_GAIN, c.currentTime, open ? 0.01 : 0.12);
+    let last: AudioNode = src;
+    if (settings.noise === 'ai') {
+      const nr = await addRnnoise(c);
+      if (nr) {
+        last.connect(nr);
+        last = nr;
       }
-    }, 20);
+    }
+    last.connect(gain);
+    gain.connect(dest);
     ctx = c;
-    const out = dest.stream.getAudioTracks()[0];
-    return out || raw;
+    gainNode = gain;
+    (window as unknown as { lpMicChain?: string }).lpMicChain = last === src ? 'gain' : 'rnnoise+gain';
+    return dest.stream.getAudioTracks()[0] || raw;
   } catch {
     return raw;
   }

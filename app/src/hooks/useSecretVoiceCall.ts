@@ -9,7 +9,7 @@ import {
 } from '../lib/crypto';
 import { publishEncryptedMessage } from '../lib/ntfy';
 import { RELAY_URL } from '../lib/config';
-import { MIC_CONSTRAINTS, processMic, stopMicProcessing } from '../lib/micProcess';
+import { micConstraints, processMic, stopMicProcessing } from '../lib/micProcess';
 
 export type VoiceCallState = 'idle' | 'calling' | 'ringing' | 'connecting' | 'connected';
 
@@ -360,7 +360,7 @@ export function useSecretVoiceCall({
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       throw new Error('Bu cihazda mikrofon erişimi kullanılamıyor.');
     }
-    const audio: MediaTrackConstraints = MIC_CONSTRAINTS;
+    const audio: MediaTrackConstraints = micConstraints();
     if (wantVideo) {
       facingRef.current = 'user';
       try {
@@ -617,7 +617,7 @@ export function useSecretVoiceCall({
       if (!stream || !pc || !old || old.readyState !== 'ended') return;
       try {
         const fresh = await navigator.mediaDevices.getUserMedia({
-          audio: MIC_CONSTRAINTS,
+          audio: micConstraints(),
           video: false,
         });
         const t = fresh.getAudioTracks()[0];
