@@ -10,6 +10,7 @@ import React, {
 import { useAutoGrow } from '../hooks/useAutoGrow';
 import {
   ArrowUp,
+  Check,
   Clock,
   EyeOff,
   Flame,
@@ -116,6 +117,7 @@ import { StickerView } from './StickerView';
 import { encodeStickerMessage, parseStickerMessage, STICKERS } from '../lib/stickers';
 import { EntryLockSettings } from './EntryLockSettings';
 import { MicSettings } from './MicSettings';
+import { ZoomImage } from './ZoomImage';
 import { showPresenceEnabled } from '../lib/appLock';
 import { AppIconSettings } from './AppIconSettings';
 import { formatDuration, startVoiceRecording, voiceFileName, voiceSupported, VoiceRecording } from '../lib/voice';
@@ -3113,47 +3115,27 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       {activeTab === 'chat' && (
         <footer className="pb-safe shrink-0 border-t border-slate-800/80 bg-[#111318]/95 px-2.5 pt-2.5 backdrop-blur-md sm:px-6">
           <div className="mx-auto w-full max-w-3xl">
-            {/* Ephemeral Timer Selector */}
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-              <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#171A21] p-1">
+            {/* Top row (where "Normal" used to be): back-to-AI button; the self-destruct choice moved into "+". */}
+            <div className="mb-2 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePanicHide}
+                title="AI kısmına geç"
+                aria-label="AI kısmına geç"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] hover:text-slate-100"
+              >
+                <EyeOff className="h-4 w-4" />
+              </button>
+              {ttlSeconds > 0 && (
                 <button
                   type="button"
                   onClick={() => setTtlSeconds(0)}
-                  className={`min-h-[30px] whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
-                    ttlSeconds === 0
-                      ? 'bg-slate-700/60 text-slate-100'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
+                  aria-label="Kaybolan mesajı kapat"
+                  className="flex h-9 items-center gap-1.5 rounded-xl bg-amber-500/15 px-3 text-xs font-medium text-amber-200"
                 >
-                  Normal
+                  <Flame className="h-3.5 w-3.5" /> {ttlSeconds === 30 ? '30 sn' : '2 dk'} sonra yanar <X className="h-3.5 w-3.5 opacity-70" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setTtlSeconds(30)}
-                  className={`flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
-                    ttlSeconds === 30
-                      ? 'bg-amber-500/15 text-amber-200'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Flame className="h-3 w-3" />
-                  <span>30 sn Yanar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTtlSeconds(120)}
-                  className={`flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
-                    ttlSeconds === 120
-                      ? 'bg-amber-500/15 text-amber-200'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Flame className="h-3 w-3" />
-                  <span>2 dk Yanar</span>
-                </button>
-              </div>
-              </div>
+              )}
             </div>
 
             {uploadState && (
@@ -3223,17 +3205,109 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                 </div>
               </div>
             )}
+            {/* WhatsApp-like: [+] [text] [mic/send]. While typing only the send button stays. */}
             <div className="flex items-end gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                className="hidden"
+                onChange={(e) => void handleFileChosen(e)}
+              />
+              <div ref={attachMenuRef} className={`relative shrink-0 ${draft.trim() || editingId || recUi ? 'hidden' : ''}`}>
+                <button
+                  type="button"
+                  onClick={() => setPlusOpen((v) => !v)}
+                  disabled={!credentials}
+                  aria-label="Ekle"
+                  title="Ekle"
+                  className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-[#232833] disabled:opacity-35 ${
+                    plusOpen || stickerOpen || liveShareId || ttlSeconds > 0 ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Plus className={`h-6 w-6 transition-transform ${plusOpen ? 'rotate-45' : ''}`} />
+                </button>
+                {plusOpen && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setPlusOpen(false)} />
+                    <div role="menu" className="absolute bottom-12 left-0 z-50 w-60 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl">
+                      <button type="button" role="menuitem" disabled={!!uploadState} onClick={() => { setPlusOpen(false); handlePickFile(); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
+                        <Paperclip className="h-4 w-4 text-slate-400" /> Fotoğraf / dosya
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => { setPlusOpen(false); setStickerOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36]">
+                        <Sticker className="h-4 w-4 text-slate-400" /> Çıkartma
+                      </button>
+                      <button type="button" role="menuitem" disabled={locBusy} onClick={() => { setPlusOpen(false); setLocMenuOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
+                        <MapPin className={`h-4 w-4 ${liveShareId ? 'text-emerald-400' : 'text-slate-400'}`} /> Konum
+                      </button>
+                      <div className="border-t border-slate-700/70 px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-amber-300/80">Kaybolan mesaj</div>
+                      {([
+                        [0, 'Normal'],
+                        [30, '30 sn sonra yanar'],
+                        [120, '2 dk sonra yanar'],
+                      ] as const).map(([sec, label]) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={ttlSeconds === sec}
+                          onClick={() => { setTtlSeconds(sec); setPlusOpen(false); }}
+                          className={`flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-[#262B36] ${ttlSeconds === sec ? 'text-amber-200' : ''}`}
+                        >
+                          {sec === 0 ? <MessageSquare className="h-4 w-4 text-slate-400" /> : <Flame className="h-4 w-4 text-amber-400/80" />}
+                          <span className="flex-1">{label}</span>
+                          {ttlSeconds === sec && <Check className="h-4 w-4" />}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {locMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setLocMenuOpen(false)} />
+                    <div
+                      role="menu"
+                      className="absolute bottom-12 left-0 z-50 w-56 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl"
+                    >
+                      <button type="button" role="menuitem" onClick={() => void handleShareLocation(0)} className="block w-full px-3 py-2.5 text-left hover:bg-[#262B36]">
+                        Şu anki konumu gönder
+                      </button>
+                      <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-400/80">Canlı konum</div>
+                      {[
+                        ['15 dakika', 15 * 60000],
+                        ['1 saat', 3600000],
+                        ['8 saat', 8 * 3600000],
+                      ].map(([label, ms]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleShareLocation(ms as number)}
+                          className="block w-full px-3 py-2.5 text-left hover:bg-[#262B36]"
+                        >
+                          Canlı konum · {label}
+                        </button>
+                      ))}
+                      {liveShareId && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setLocMenuOpen(false);
+                            void stopLiveShare(liveShareId);
+                          }}
+                          className="block w-full border-t border-slate-700/70 px-3 py-2.5 text-left text-rose-300 hover:bg-[#262B36]"
+                        >
+                          Canlı konumu durdur
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
 
-              <div className="flex min-w-0 flex-1 flex-col rounded-3xl border border-slate-700/80 bg-[#171A21] px-3 pb-2.5 pt-2.5 shadow-lg sm:rounded-2xl sm:px-2.5 sm:pb-2 sm:pt-2 shadow-black/20 transition-colors focus-within:border-slate-500 focus-within:bg-[#1B1F27]">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => void handleFileChosen(e)}
-                />
+              <div className="flex min-w-0 flex-1 items-center rounded-3xl border border-slate-700/80 bg-[#171A21] px-3 transition-colors focus-within:border-slate-500 focus-within:bg-[#1B1F27]">
                 {recUi && (
-                  <div className="flex min-h-[48px] items-center gap-2.5 px-1.5 py-1.5 text-sm" aria-live="polite">
+                  <div className="flex min-h-[44px] w-full items-center gap-2.5 px-1 text-sm" aria-live="polite">
                     <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500" />
                     <span className="font-mono tabular-nums text-slate-100">{formatDuration(recUi.ms)}</span>
                     <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-700">
@@ -3252,174 +3326,40 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                   onKeyDown={handleComposerKeyDown}
                   onPaste={handleComposerPaste}
                   onDrop={handleComposerDrop}
-                  placeholder={
-                    ttlSeconds > 0
-                      ? `${ttlSeconds} sn sonra kaybolacak mesaj yazın...`
-                      : 'Mesaj yazın...'
-                  }
-                  className={`min-h-[72px] w-full resize-none bg-transparent px-1.5 py-1.5 text-[17px] leading-relaxed sm:min-h-[48px] sm:text-[15px] text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
+                  placeholder={ttlSeconds > 0 ? `${ttlSeconds} sn sonra yanacak mesaj` : 'Mesaj'}
+                  className={`block min-h-[44px] w-full resize-none bg-transparent px-1 py-[10px] text-[15px] leading-6 text-slate-100 placeholder:text-slate-500 focus:outline-none ${recUi ? 'hidden' : ''}`}
                 />
-                <div className="mt-1 flex items-center gap-1">
-                  <div className={`flex min-w-0 flex-1 items-center gap-1 ${recUi ? 'invisible' : ''}`}>
-                {/* Bottom row, left: "+" (and on wide screens the direct buttons). */}
-                <div ref={attachMenuRef} className="relative flex shrink-0 items-center gap-1">
-                  
-                  <button
-                    type="button"
-                    onClick={() => setPlusOpen((v) => !v)}
-                    disabled={!credentials}
-                    aria-label="Ekle"
-                    title="Ekle"
-                    className={`flex h-11 w-11 items-center justify-center rounded-full border border-slate-700/80 sm:h-9 sm:w-9 transition-colors hover:bg-[#232833] disabled:opacity-35 ${
-                      plusOpen || stickerOpen || liveShareId ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    <Plus className={`h-5 w-5 transition-transform ${plusOpen ? 'rotate-45' : ''}`} />
-                  </button>
-                  {plusOpen && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setPlusOpen(false)} />
-                      <div role="menu" className="absolute bottom-12 left-0 z-50 w-56 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl">
-                        <button type="button" role="menuitem" disabled={!!uploadState} onClick={() => { setPlusOpen(false); handlePickFile(); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
-                          <Paperclip className="h-4 w-4 text-slate-400" /> Fotoğraf / dosya
-                        </button>
-                        <button type="button" role="menuitem" onClick={() => { setPlusOpen(false); setStickerOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36]">
-                          <Sticker className="h-4 w-4 text-slate-400" /> Çıkartma
-                        </button>
-                        <button type="button" role="menuitem" disabled={locBusy} onClick={() => { setPlusOpen(false); setLocMenuOpen(true); }} className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-[#262B36] disabled:opacity-40">
-                          <MapPin className={`h-4 w-4 ${liveShareId ? 'text-emerald-400' : 'text-slate-400'}`} /> Konum
-                        </button>
-                      </div>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setLocMenuOpen((v) => !v)}
-                    disabled={!credentials || locBusy}
-                    aria-label="Konum paylaş"
-                    title="Konum paylaş"
-                    className={`hidden h-9 w-9 sm:flex items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${
-                      liveShareId ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
-                    } ${locBusy ? 'animate-pulse' : ''}`}
-                  >
-                    <MapPin className="h-4 w-4" />
-                  </button>
-                  {locMenuOpen && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setLocMenuOpen(false)} />
-                      <div
-                        role="menu"
-                        className="absolute bottom-11 left-0 z-50 w-56 overflow-hidden rounded-xl border border-slate-700 bg-[#1B1F27] py-1 text-sm text-slate-200 shadow-xl"
-                      >
-                        <button type="button" role="menuitem" onClick={() => void handleShareLocation(0)} className="block w-full px-3 py-2.5 text-left hover:bg-[#262B36]">
-                          Şu anki konumu gönder
-                        </button>
-                        <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-400/80">Canlı konum</div>
-                        {[
-                          ['15 dakika', 15 * 60000],
-                          ['1 saat', 3600000],
-                          ['8 saat', 8 * 3600000],
-                        ].map(([label, ms]) => (
-                          <button
-                            key={label}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => void handleShareLocation(ms as number)}
-                            className="block w-full px-3 py-2.5 text-left hover:bg-[#262B36]"
-                          >
-                            Canlı konum · {label}
-                          </button>
-                        ))}
-                        {liveShareId && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setLocMenuOpen(false);
-                              void stopLiveShare(liveShareId);
-                            }}
-                            className="block w-full border-t border-slate-700/70 px-3 py-2.5 text-left text-rose-300 hover:bg-[#262B36]"
-                          >
-                            Canlı konumu durdur
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
+              </div>
+
+              {!draft.trim() && !editingId && voiceSupported() && fileTransferAvailable() ? (
                 <button
                   type="button"
-                  onClick={() => setStickerOpen((v) => !v)}
-                  disabled={!credentials}
-                  aria-label="Çıkartma"
-                  title="Çıkartma"
-                  className={`${recUi ? 'hidden' : 'hidden sm:flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[#232833] disabled:opacity-35 ${stickerOpen ? 'text-amber-300' : 'text-slate-400 hover:text-slate-100'}`}
-                >
-                  <Sticker className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePickFile}
+                  onPointerDown={onMicDown}
+                  onPointerMove={onMicMove}
+                  onPointerUp={() => void finishRecording(true)}
+                  onPointerCancel={() => void finishRecording(false)}
+                  onContextMenu={(e) => e.preventDefault()}
                   disabled={!credentials || !!uploadState}
-                  aria-label="Dosya gönder"
-                  title="Dosya gönder"
-                  className={`${recUi ? 'hidden' : 'hidden sm:flex'} h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 disabled:opacity-35`}
+                  aria-label="Sesli mesaj (basılı tut)"
+                  title="Basılı tut, konuş, bırak"
+                  style={{ touchAction: 'none' }}
+                  className={`flex h-11 w-11 shrink-0 select-none items-center justify-center rounded-full transition-all disabled:opacity-35 ${
+                    recUi ? 'scale-125 bg-rose-500 text-white' : 'bg-slate-200 text-slate-900 hover:bg-white'
+                  }`}
                 >
-                  <Paperclip className="h-4 w-4" />
+                  <Mic className="h-5 w-5" />
                 </button>
-                  </div>
-                {/* Phones: the "back to AI" button sits inside the box, so the box gets the full width. */}
-                <button
-                  type="button"
-                  onClick={handlePanicHide}
-                  title="AI kısmına geç"
-                  aria-label="AI kısmına geç"
-                  className={`${recUi ? 'hidden' : 'flex'} h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-[#232833] hover:text-slate-100 sm:hidden`}
-                >
-                  <EyeOff className="h-5 w-5" />
-                </button>
-                {!draft.trim() && !editingId && voiceSupported() && fileTransferAvailable() ? (
-                  <button
-                    type="button"
-                    onPointerDown={onMicDown}
-                    onPointerMove={onMicMove}
-                    onPointerUp={() => void finishRecording(true)}
-                    onPointerCancel={() => void finishRecording(false)}
-                    onContextMenu={(e) => e.preventDefault()}
-                    disabled={!credentials || !!uploadState}
-                    aria-label="Sesli mesaj (basılı tut)"
-                    title="Basılı tut, konuş, bırak"
-                    style={{ touchAction: 'none' }}
-                    className={`flex h-12 w-12 shrink-0 select-none items-center justify-center rounded-full transition-all sm:h-10 sm:w-10 disabled:opacity-35 ${
-                      recUi ? 'scale-125 bg-rose-500 text-white' : 'bg-slate-200 text-slate-900 hover:bg-white'
-                    }`}
-                  >
-                    <Mic className="h-5 w-5" />
-                  </button>
-                ) : (
+              ) : (
                 <button
                   type="button"
                   onClick={() => (editingId ? void handleSaveEdit() : void handleSendSecretMessage())}
                   disabled={!draft.trim() || isSending || !credentials}
                   aria-label="Mesaj gönder"
-                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35 sm:h-10 sm:w-10"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-900 transition-colors hover:bg-white disabled:opacity-35"
                 >
                   <ArrowUp className="h-5 w-5" />
                 </button>
-                )}
-                </div>
-              </div>
-              {/* Right side on purpose: the cover's 3-tap gear is bottom-left, so leaving the
-                  room never lands an extra tap on it. */}
-              <button
-                type="button"
-                onClick={handlePanicHide}
-                title="AI kısmına geç"
-                aria-label="AI kısmına geç"
-                className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700/70 bg-[#171A21] text-slate-300 transition-colors hover:border-slate-600 hover:bg-[#1E222B] hover:text-slate-100 sm:flex"
-              >
-                <EyeOff className="h-5 w-5" />
-              </button>
+              )}
             </div>
           </div>
         </footer>
@@ -4276,7 +4216,7 @@ function FileCard({ meta, onError }: { meta: FileMeta; onError: (msg: string) =>
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/95 p-2"
           style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 8px)', paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 8px)' }}
         >
-          <img src={preview} alt={meta.name} className="max-h-full max-w-full object-contain" style={{ touchAction: 'pinch-zoom' }} />
+          <ZoomImage src={preview} alt={meta.name} onTap={() => setFullView(false)} />
           <div className="absolute right-3 top-3 flex gap-2" style={{ top: 'max(env(safe-area-inset-top, 0px), 12px)' }}>
             <button
               type="button"

@@ -100,6 +100,54 @@ export default function App() {
     };
   }, [secretOpen, locking, decoy]);
 
+  // Back gesture: Android's back button / edge swipe (native calls window.lpBack) and a
+  // swipe in from the left or right screen edge (iPhone, touch screens) -> the AI screen.
+  useEffect(() => {
+    const w = window as unknown as { lpBack?: () => boolean };
+    const open = secretOpen || locking || decoy;
+    const hide = () => {
+      setSecretOpen(false);
+      setLocking(false);
+      setDecoy(false);
+    };
+    w.lpBack = () => {
+      if (!open) return false;
+      hide();
+      return true;
+    };
+    if (!open) return () => { delete w.lpBack; };
+    let sx = 0;
+    let sy = 0;
+    let edge = false;
+    const EDGE = 24;
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) { edge = false; return; }
+      const t = e.touches[0];
+      sx = t.clientX;
+      sy = t.clientY;
+      edge = sx <= EDGE || sx >= window.innerWidth - EDGE;
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!edge || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - sx;
+      const dy = t.clientY - sy;
+      const inward = sx <= EDGE ? dx : -dx;
+      if (Math.abs(dy) > 60) edge = false;
+      else if (inward > 70) {
+        edge = false;
+        hide();
+      }
+    };
+    window.addEventListener('touchstart', onStart, { passive: true, capture: true });
+    window.addEventListener('touchmove', onMove, { passive: true, capture: true });
+    return () => {
+      delete w.lpBack;
+      window.removeEventListener('touchstart', onStart, { capture: true });
+      window.removeEventListener('touchmove', onMove, { capture: true });
+    };
+  }, [secretOpen, locking, decoy]);
+
   const openSecret = useCallback(() => {
     if (loadEntryLock()) setLocking(true);
     else setSecretOpen(true);
