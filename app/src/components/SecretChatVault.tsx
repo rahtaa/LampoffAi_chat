@@ -101,6 +101,8 @@ import {
   saveTopicMessages,
   saveVaultPreferences,
   wipeAllVaultData,
+  isGone,
+  markGone,
 } from '../lib/storage';
 import { ChannelConnectTab } from './ChannelConnectTab';
 import { PlatformGuideTab } from './PlatformGuideTab';
@@ -232,7 +234,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const outboxBusyRef = useRef(false);
   messagesRef.current = messages;
   const chunkBufferRef = useRef<
-    Map<string, { parts: Map<number, string>; total: number; base: DecryptedPayload }>
+    Map<string, { parts: Map<number, string>; total: number; base: DecryptedPayload; at: number }>
   >(new Map());
 
   const cryptoSupported = useMemo(() => isWebCryptoAvailable(), []);
@@ -488,6 +490,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
               (purgeMs > 0 && now - m.timestamp > purgeMs)
           );
           if (!hasExpired) return prev;
+          markGone(
+            credentials.topicId,
+            prev.filter((m) => m.expiresAt && now >= m.expiresAt).map((m) => m.id)
+          );
           const next = prev.filter(
             (m) =>
               (!m.expiresAt || now < m.expiresAt) &&
@@ -671,6 +677,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         if (isSelf) return;
         if (seenEventIdsRef.current.has(decrypted.id)) return;
         seenEventIdsRef.current.add(decrypted.id);
+        // Already applied before a reload: replaying it from history would toggle it off.
+        if (isGone(creds.topicId, `r:${decrypted.id}`)) return;
+        markGone(creds.topicId, [`r:${decrypted.id}`]);
         setMessages((prev) => {
           const next = prev.map((msg) => {
             if (msg.id !== decrypted.targetId) return msg;
@@ -845,10 +854,16 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         typeof decrypted.total === 'number' &&
         decrypted.total > 1
       ) {
+        // Drop half-assembled groups whose missing pieces never came (lost on a bad network).
+        const nowMs = Date.now();
+        for (const [gid, g] of chunkBufferRef.current) {
+          if (nowMs - g.at > 5 * 60 * 1000) chunkBufferRef.current.delete(gid);
+        }
         const existing = chunkBufferRef.current.get(decrypted.gid) ?? {
           parts: new Map<number, string>(),
           total: decrypted.total,
           base: decrypted,
+          at: nowMs,
         };
         existing.parts.set(decrypted.part, decrypted.b);
         chunkBufferRef.current.set(decrypted.gid, existing);
@@ -922,6 +937,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         }
       }
 
+      // Burned (self-destruct) earlier on this device: the relay still has it for 12 h.
+      if (isGone(creds.topicId, resolvedId)) return;
+
       const ttlMs = decrypted.ttl && decrypted.ttl > 0 ? decrypted.ttl * 1000 : undefined;
 
       setMessages((prev) => {
@@ -958,6 +976,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           return prev;
         }
 
+        markGone(
+          creds.topicId,
+          prev.filter((m) => m.expiresAt && now >= m.expiresAt).map((m) => m.id)
+        );
         const filtered = prev.filter((m) => {
           if (m.expiresAt && now >= m.expiresAt) return false;
           if (purgeMs > 0 && now - m.timestamp > purgeMs) return false;

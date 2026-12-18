@@ -191,13 +191,18 @@ export function loadTopicMessages(topicId: string, autoPurgeMinutes: number): Se
     if (!Array.isArray(parsed)) return [];
     const now = Date.now();
     const purgeMs = autoPurgeMinutes > 0 ? autoPurgeMinutes * 60 * 1000 : 0;
+    const burned: string[] = [];
     const filtered = (parsed as SecretMessageItem[]).filter((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.body !== 'string') return false;
       if (item.kind === 'pulse') return false;
-      if (item.expiresAt && now >= item.expiresAt) return false;
+      if (item.expiresAt && now >= item.expiresAt) {
+        burned.push(item.id);
+        return false;
+      }
       if (purgeMs > 0 && now - item.timestamp > purgeMs) return false;
       return true;
     });
+    markGone(topicId, burned);
     return filtered.sort((a, b) => a.timestamp - b.timestamp);
   } catch {
     return [];
@@ -259,5 +264,44 @@ export function wipeAllVaultData(): void {
     }
   } catch {
     // Ignore
+  }
+}
+
+// Ids this device must never take back from the relay's 12 h history: burned
+// (self-destruct) messages and reaction events already applied. Kept per room in
+// localStorage, so a reload / app restart does not bring a burned message back or
+// toggle a reaction off again. Entries older than 2 days are dropped.
+const GONE_KEEP_MS = 2 * 24 * 60 * 60 * 1000;
+const goneKey = (topicId: string) => `lampoff_gone_${topicId}`;
+const goneCache = new Map<string, Record<string, number>>();
+
+function loadGone(topicId: string): Record<string, number> {
+  const cached = goneCache.get(topicId);
+  if (cached) return cached;
+  let map: Record<string, number> = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(goneKey(topicId)) || '{}');
+    if (raw && typeof raw === 'object') map = raw as Record<string, number>;
+  } catch {
+    map = {};
+  }
+  goneCache.set(topicId, map);
+  return map;
+}
+
+export function isGone(topicId: string, id: string): boolean {
+  return Boolean(loadGone(topicId)[id]);
+}
+
+export function markGone(topicId: string, ids: string[]): void {
+  if (ids.length === 0) return;
+  const map = loadGone(topicId);
+  const now = Date.now();
+  for (const id of ids) map[id] = now;
+  for (const k of Object.keys(map)) if (now - map[k] > GONE_KEEP_MS) delete map[k];
+  try {
+    localStorage.setItem(goneKey(topicId), JSON.stringify(map));
+  } catch {
+    // storage full: the in-memory copy still protects this session
   }
 }
