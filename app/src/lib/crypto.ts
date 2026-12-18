@@ -5,11 +5,19 @@ export type PayloadType =
   | 'lamp'
   | 'pulse'
   | 'react'
+  | 'ack'
+  | 'wipe'
   | 'call-offer'
   | 'call-answer'
   | 'call-ice'
   | 'call-hangup'
-  | 'call-reject';
+  | 'call-reject'
+  | 'call-hold'
+  | 'del'
+  | 'edit'
+  | 'loc'
+  | 'seen'
+  | 'pin';
 
 export interface DecryptedPayload {
   v: 1;
@@ -22,12 +30,14 @@ export interface DecryptedPayload {
   ts: number; // unix ms timestamp
   ttl?: number; // self-destruct seconds after view
   lampOn?: boolean; // shared lamp state
+  online?: boolean; // explicit presence state inside secret channel
   targetId?: string; // target message id for reaction
   reaction?: string; // reaction emoji
   callId?: string; // voice call session identifier
   part?: number;
   total?: number;
   gid?: string;
+  rt?: { id: string; n: string; x: string }; // reply: quoted message id, sender name, short text
 }
 
 export interface EncryptedEnvelope {
@@ -35,6 +45,11 @@ export interface EncryptedEnvelope {
   id: string;
   iv: string;
   ct: string;
+  /** Plain hint for the phone apps' notifier while closed: m = message, l = lamp, c = call. */
+  h?: 'm' | 'l' | 'c';
+  /** Live-location update sealed with that share's own key (sent by the phone itself
+   *  while the app is in the background); the value is the share id. */
+  lk?: string;
 }
 
 export type ChannelMode = 'direct' | 'aes-qr' | 'ecdh' | 'manual';
@@ -63,10 +78,10 @@ export interface ChannelConfig {
   passphrase?: string; // for manual
 }
 
-// Built-in shared zero-code channel material so two copies of the app connect automatically
-const BUILTIN_SHARED_CHANNEL_SECRET = 'LAMPOFF-DIRECT-ZERO-CODE-CHANNEL-2026-V2';
-
-let cachedDirectCredentials: SessionCredentials | null = null;
+// The old "direct" zero-code channel used a secret hardcoded in the public source,
+// so anyone could read it. It was removed: a channel now needs pairing (ECDH / QR)
+// or a strong shared passphrase.
+export const MIN_PASSPHRASE_LENGTH = 12;
 
 export function isWebCryptoAvailable(): boolean {
   return (
@@ -125,57 +140,6 @@ async function computeFingerprint(material: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', material as BufferSource);
   const hex = toHex(digest).slice(0, 8).toUpperCase();
   return `${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
-}
-
-export async function getBuiltInChannelCredentials(): Promise<SessionCredentials> {
-  if (cachedDirectCredentials) {
-    return cachedDirectCredentials;
-  }
-
-  if (!isWebCryptoAvailable()) {
-    throw new Error(
-      'Tarayıcı veya WebView güvenlik bağlamı (HTTPS / localhost) Web Crypto API gerektirir.'
-    );
-  }
-
-  const encoder = new TextEncoder();
-
-  const topicDigest = await crypto.subtle.digest(
-    'SHA-256',
-    encoder.encode(`lampoff-ntfy-direct-topic:${BUILTIN_SHARED_CHANNEL_SECRET}`)
-  );
-  const topicId = `lo-${toHex(topicDigest).slice(0, 24)}`;
-
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(BUILTIN_SHARED_CHANNEL_SECRET),
-    { name: 'PBKDF2' },
-    false,
-    ['deriveKey']
-  );
-
-  const aesKey = await crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: encoder.encode(`lampoff-e2e-direct-aes256gcm:${topicId}`),
-      iterations: 100000,
-      hash: 'SHA-256',
-    },
-    keyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
-
-  const fingerprint = await computeFingerprint(encoder.encode(topicId));
-  cachedDirectCredentials = {
-    mode: 'direct',
-    label: 'Otomatik Ortak Kanal',
-    topicId,
-    fingerprint,
-    aesKey,
-  };
-  return cachedDirectCredentials;
 }
 
 // --- AES-256-GCM Direct Channel QR Pack ---
@@ -321,7 +285,7 @@ export async function deriveEcdhChannelCredentials(
 
   return {
     mode: 'ecdh',
-    label: `P2P ECDH (${fingerprint})`,
+    label: `Eşleşildi (${fingerprint})`,
     topicId,
     fingerprint,
     aesKey,
@@ -378,7 +342,7 @@ export async function resolveChannelCredentials(
   ownEcdh?: StoredEcdhKeyPair | null
 ): Promise<SessionCredentials> {
   if (config.mode === 'direct') {
-    return getBuiltInChannelCredentials();
+    throw new Error('Henüz eşleşme yok. "Eşleş" sekmesinden arkadaşınla eşleşin.');
   }
 
   if (!isWebCryptoAvailable()) {
@@ -412,7 +376,7 @@ export async function resolveChannelCredentials(
 
   if (config.mode === 'ecdh') {
     if (!ownEcdh?.privateJwk || !config.peerEcdhCode) {
-      throw new Error('ECDH P2P anahtar çifti veya karşı tarafın açık anahtarı eksik.');
+      throw new Error('Henüz eşleşme yok. "Eşleş" sekmesinden arkadaşınla eşleşin.');
     }
     return deriveEcdhChannelCredentials(ownEcdh.privateJwk, config.peerEcdhCode);
   }
@@ -422,7 +386,10 @@ export async function resolveChannelCredentials(
   if (topicId.length < 4) {
     throw new Error('ntfy.sh kanal adı en az 4 karakter olmalıdır.');
   }
-  const passphrase = (config.passphrase || topicId).trim();
+  const passphrase = (config.passphrase || '').trim();
+  if (passphrase.length < MIN_PASSPHRASE_LENGTH || passphrase === topicId) {
+    throw new Error(`Ortak parola en az ${MIN_PASSPHRASE_LENGTH} karakter olmalı ve kanal adından farklı olmalı.`);
+  }
   const encoder = new TextEncoder();
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
@@ -434,8 +401,8 @@ export async function resolveChannelCredentials(
   const aesKey = await crypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
-      salt: encoder.encode(`lampoff-manual-ntfy-v1:${topicId}`),
-      iterations: 100000,
+      salt: encoder.encode(`lampoff-manual-ntfy-v2:${topicId}`),
+      iterations: 600000,
       hash: 'SHA-256',
     },
     keyMaterial,
@@ -466,12 +433,32 @@ export async function encryptPayload(
     encoded
   );
 
+  const hint = payload.t === 'msg' ? 'm' : payload.t === 'lamp' ? 'l' : payload.t === 'call-offer' && (!payload.part || payload.part === 1) ? 'c' : undefined;
   return {
     v: 1,
     id: payload.id,
     iv: toBase64(iv),
     ct: toBase64(new Uint8Array(encryptedBuffer)),
+    ...(hint ? { h: hint } : {}),
   };
+}
+
+/** Decrypts a live-location update sealed with the share's own key (base64, 32 bytes). */
+export async function decryptWithShareKey(keyB64: string, envelope: unknown): Promise<DecryptedPayload | null> {
+  try {
+    const raw = fromBase64(keyB64);
+    if (raw.length !== 32) return null;
+    const key = await crypto.subtle.importKey('raw', raw as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    return await decryptPayload(key, envelope);
+  } catch {
+    return null;
+  }
+}
+
+export function randomKeyB64(): string {
+  const k = new Uint8Array(32);
+  crypto.getRandomValues(k);
+  return toBase64(k);
 }
 
 export async function decryptPayload(

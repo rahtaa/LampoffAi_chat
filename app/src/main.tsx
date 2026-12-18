@@ -15,7 +15,7 @@ import { setupNativeKeyboard } from './lib/nativeKeyboard';
 
 setupNativeKeyboard();
 
-if (!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()) {
+if (import.meta.env.VITE_NATIVE !== '1' && !(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()) {
   registerSW({ immediate: true });
 }
 

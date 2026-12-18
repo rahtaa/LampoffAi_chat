@@ -3,13 +3,17 @@
 // /t/<konu>/ws   WebSocket: ?since=ms sonrasını gönderir, sonra canlı akış
 // /api/chat      Kapak AI sohbeti (anahtar sunucuda)
 // /turn          Sesli arama için ICE sunucuları (TURN varsa)
+// /t/<konu>/push POST {pid, token}: iPhone bildirim kaydı (token boşsa siler)
+// /f/<id>/<n>    PUT: şifreli dosya parçası yükle · GET: indir (dosya başına bir oda, 7 gün sonra silinir)
 import { DurableObject } from 'cloudflare:workers';
 
 const MAX_ZARF = 16 * 1024;
 const MAX_MESAJ = 2000;
+const MAX_PARCA = 600 * 1024; // istemci 512 KB'lık parçalar gönderir (+ şifreleme eki)
+const MAX_PARCA_SAYI = 64; // en çok ~32 MB dosya
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
   'Access-Control-Max-Age': '86400',
 };
@@ -43,6 +47,58 @@ export class Oda extends DurableObject {
       body TEXT NOT NULL
     )`);
     this.sql.exec('CREATE INDEX IF NOT EXISTS m_t ON m(t)');
+    // iPhone bildirim kayıtları: cihaz kimliği (rastgele) -> APNs cihaz anahtarı
+    this.sql.exec('CREATE TABLE IF NOT EXISTS p (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
+    // la: iPhone 17.2+ canlı etkinlik başlatma anahtarı (lamba için kısa sarı ışık)
+    try { this.sql.exec('ALTER TABLE p ADD COLUMN la TEXT'); } catch { /* zaten var */ }
+    this.sonBildirim = new Map();
+  }
+
+  // Zarftaki açık ipucuna göre (m: mesaj, l: lamba, c: arama) kayıtlı iPhone'lara sıradan
+  // görünen bir "Lampoff AI" bildirimi gönderir. Gönderen cihaz (pid) atlanır.
+  bildir(ipucu, gonderen) {
+    if (!['m', 'l', 'c'].includes(ipucu) || !this.env.APNS_KEY) return;
+    const simdi = Date.now();
+    const kayitlar = this.sql.exec('SELECT pid, token, la FROM p').toArray();
+    for (const k of kayitlar) {
+      if (k.pid === gonderen) continue;
+      const anahtar = `${k.pid}:${ipucu}`;
+      // mesajlarda en çok 30 saniyede bir bildirim (art arda yağmasın)
+      if (ipucu === 'm' && simdi - (this.sonBildirim.get(anahtar) || 0) < 30000) continue;
+      this.sonBildirim.set(anahtar, simdi);
+      if (ipucu === 'l' && k.la) {
+        // Lamba: Dynamic Island / kilit ekranında kısa sarı ışık; olmazsa normal bildirim.
+        this.ctx.waitUntil(apnsLamba(this.env, k.la).then((durum) => {
+          if (durum === 200) return;
+          if (durum === 410 || durum === 400) this.sql.exec('UPDATE p SET la = NULL WHERE pid = ?', k.pid);
+          return apnsGonder(this.env, k.token, ipucu);
+        }).catch(() => {}));
+        continue;
+      }
+      this.ctx.waitUntil(apnsGonder(this.env, k.token, ipucu).then((durum) => {
+        if (durum === 410 || durum === 400) this.sql.exec('DELETE FROM p WHERE pid = ?', k.pid);
+      }).catch(() => {}));
+    }
+  }
+
+  async pushKayit(req) {
+    let veri;
+    try { veri = await req.json(); } catch { return json({ error: 'Geçersiz' }, 400); }
+    const pid = String(veri?.pid || '');
+    const token = String(veri?.token || '');
+    const la = String(veri?.la || '');
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (token && !/^[0-9a-fA-F]{32,200}$/.test(token)) || (la && !/^[0-9a-fA-F]{32,200}$/.test(la))) {
+      return json({ error: 'Geçersiz' }, 400);
+    }
+    if (!token) {
+      this.sql.exec('DELETE FROM p WHERE pid = ?', pid);
+      return json({ ok: true });
+    }
+    this.sql.exec('INSERT OR REPLACE INTO p (pid, token, t, la) VALUES (?, ?, ?, ?)', pid, token, Date.now(), la || null);
+    // aynı anahtar başka kimlikle kayıtlıysa eskisini sil; en çok 10 cihaz
+    this.sql.exec('DELETE FROM p WHERE token = ? AND pid != ?', token, pid);
+    this.sql.exec('DELETE FROM p WHERE pid NOT IN (SELECT pid FROM p ORDER BY t DESC LIMIT 10)');
+    return json({ ok: true, apns: Boolean(this.env.APNS_KEY) });
   }
 
   saklamaMs() {
@@ -58,8 +114,9 @@ export class Oda extends DurableObject {
       .map((r) => ({ id: String(r.seq), time: r.t, message: r.body }));
   }
 
-  yayinla(body) {
-    const zid = JSON.parse(body).id;
+  yayinla(body, gonderen = '') {
+    const zarf = JSON.parse(body);
+    const zid = zarf.id;
     const onceki = this.sql.exec('SELECT seq, t FROM m WHERE zid = ?', zid).toArray()[0];
     if (onceki) return { id: String(onceki.seq), time: onceki.t, message: body };
     const t = Date.now();
@@ -72,21 +129,56 @@ export class Oda extends DurableObject {
     for (const ws of this.ctx.getWebSockets()) {
       try { ws.send(metin); } catch { /* kopmuş bağlantı */ }
     }
+    if (typeof zarf.h === 'string') this.bildir(zarf.h, gonderen);
     return kayit;
+  }
+
+  // Dosya parçaları: içerik telefonda şifrelenir, sunucu yalnız okunamayan baytları tutar.
+  async dosya(req, url) {
+    const m = url.pathname.match(/^\/f\/[A-Za-z0-9_-]{16,64}\/(\d{1,3})$/);
+    const n = m ? Number(m[1]) : -1;
+    if (n < 0 || n >= MAX_PARCA_SAYI) return json({ error: 'Geçersiz parça' }, 400);
+    const anahtar = `c${n}`;
+    if (req.method === 'PUT') {
+      const govde = await req.arrayBuffer();
+      if (govde.byteLength === 0 || govde.byteLength > MAX_PARCA) return json({ error: 'Parça boyutu geçersiz' }, 413);
+      if ((await this.ctx.storage.get(anahtar)) !== undefined) return json({ ok: true, vardi: true });
+      await this.ctx.storage.put(anahtar, govde);
+      if ((await this.ctx.storage.getAlarm()) === null) {
+        await this.ctx.storage.setAlarm(Date.now() + this.saklamaMs());
+      }
+      return json({ ok: true });
+    }
+    if (req.method === 'GET') {
+      const veri = await this.ctx.storage.get(anahtar);
+      if (veri === undefined) return json({ error: 'Dosya bulunamadı ya da süresi doldu' }, 404);
+      return new Response(veri, { headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', ...CORS } });
+    }
+    return json({ error: 'Desteklenmiyor' }, 405);
+  }
+
+  async alarm() {
+    // Dosya odası süresi doldu: tüm parçaları sil
+    await this.ctx.storage.deleteAll();
   }
 
   async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname.startsWith('/f/')) return this.dosya(req, url);
     if ((req.headers.get('Upgrade') || '').toLowerCase() === 'websocket') {
       const [istemci, sunucu] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(sunucu);
       for (const r of this.liste(url.searchParams.get('since'))) sunucu.send(JSON.stringify(r));
       return new Response(null, { status: 101, webSocket: istemci });
     }
+    if (url.pathname.endsWith('/push')) {
+      if (req.method !== 'POST') return json({ error: 'Desteklenmiyor' }, 405);
+      return this.pushKayit(req);
+    }
     if (req.method === 'POST') {
       const body = await req.text();
       if (!gecerliZarf(body)) return json({ error: 'Geçersiz zarf' }, 400);
-      return json(this.yayinla(body));
+      return json(this.yayinla(body, url.searchParams.get('p') || ''));
     }
     const satirlar = this.liste(url.searchParams.get('since')).map((r) => JSON.stringify(r)).join('\n');
     return new Response(satirlar, { headers: { 'Content-Type': 'application/x-ndjson', ...CORS } });
@@ -102,36 +194,161 @@ export class Oda extends DurableObject {
   }
 }
 
+// --- Apple bildirimleri (APNs). Gizli anahtarlar: APNS_KEY (.p8 dosyasının içeriği),
+// APNS_KEY_ID, APNS_TEAM_ID. İsteğe bağlı: APNS_TOPIC (paket kimliği), APNS_SANDBOX=1 (Xcode'dan
+// doğrudan kurulan geliştirme sürümü için). Bildirimde mesaj, isim ya da şifreli içerik olmaz.
+const IPUCLARI = [
+  'Kodun hazır ✓ main.py başarıyla oluşturuldu.',
+  'Yanıtın hazır, göz atmak ister misin?',
+  'İstediğin özet hazır.',
+  'Çeviri tamamlandı ✓',
+  'Kod incelemen tamamlandı: 2 öneri var.',
+  'Tarif önerin hazır.',
+];
+let apnsJwt = { deger: '', zaman: 0 };
+
+function b64url(veri) {
+  const bayt = typeof veri === 'string' ? new TextEncoder().encode(veri) : new Uint8Array(veri);
+  let s = '';
+  for (const b of bayt) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function apnsAnahtari(env) {
+  const simdi = Math.floor(Date.now() / 1000);
+  if (apnsJwt.deger && simdi - apnsJwt.zaman < 40 * 60) return apnsJwt.deger;
+  const pem = String(env.APNS_KEY).replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const govde = `${b64url(JSON.stringify({ alg: 'ES256', kid: env.APNS_KEY_ID }))}.${b64url(JSON.stringify({ iss: env.APNS_TEAM_ID, iat: simdi }))}`;
+  const imza = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(govde));
+  apnsJwt = { deger: `${govde}.${b64url(imza)}`, zaman: simdi };
+  return apnsJwt.deger;
+}
+
+async function apnsGonder(env, token, ipucu) {
+  const metin = ipucu === 'l' ? '💡' : ipucu === 'c' ? 'Sesli asistan seni bekliyor.' : IPUCLARI[Math.floor(Math.random() * IPUCLARI.length)];
+  const aps = { alert: { title: 'Lampoff AI', body: metin }, 'thread-id': 'lampoff' };
+  if (ipucu !== 'l') aps.sound = 'default';
+  const sunucu = env.APNS_URL || (env.APNS_SANDBOX === '1' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com');
+  const r = await fetch(`${sunucu}/3/device/${token}`, {
+    method: 'POST',
+    headers: {
+      authorization: `bearer ${await apnsAnahtari(env)}`,
+      'apns-topic': env.APNS_TOPIC || 'com.gulcebi.lampoffai',
+      'apns-push-type': 'alert',
+      'apns-priority': '10',
+      'apns-collapse-id': ipucu === 'l' ? 'lampoff-lamp' : 'lampoff-tip',
+      'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
+    },
+    body: JSON.stringify({ aps, lp: ipucu }),
+  });
+  return r.status;
+}
+
+// iPhone canlı etkinlik (Live Activity) başlatma: lambaya basınca adada/kilit ekranında
+// lamba simgesi olmayan kısa sarı bir ışık. Uygulama birkaç saniye sonra kendisi kapatır.
+async function apnsLamba(env, la) {
+  const simdi = Math.floor(Date.now() / 1000);
+  const aps = {
+    timestamp: simdi,
+    event: 'start',
+    'content-state': { g: 1 },
+    'attributes-type': 'LampAttributes',
+    attributes: {},
+    'stale-date': simdi + 15,
+    alert: { title: 'Lampoff AI', body: '✨' },
+  };
+  const sunucu = env.APNS_URL || (env.APNS_SANDBOX === '1' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com');
+  const r = await fetch(`${sunucu}/3/device/${la}`, {
+    method: 'POST',
+    headers: {
+      authorization: `bearer ${await apnsAnahtari(env)}`,
+      'apns-topic': `${env.APNS_TOPIC || 'com.gulcebi.lampoffai'}.push-type.liveactivity`,
+      'apns-push-type': 'liveactivity',
+      'apns-priority': '10',
+      'apns-expiration': String(simdi + 60),
+    },
+    body: JSON.stringify({ aps }),
+  });
+  return r.status;
+}
+
+function sistemTalimati() {
+  const tarih = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
+  return [
+    'Sen Lampoff AI\'sın: zeki, bilgili ve yardımsever bir yapay zeka asistanı.',
+    `Bugün ${tarih}.`,
+    'Kullanıcının yazdığı dilde yanıt ver (genellikle Türkçe), doğal ve akıcı bir dille.',
+    'Soruyu gerçekten anla ve doğrudan, doğru, işe yarar bir cevap ver. Gerekirse adım adım düşün, ama sadece sonucu ve gerekli açıklamayı yaz.',
+    'Basit sorulara kısa (1-3 cümle), karmaşık sorulara düzenli ve yeterince ayrıntılı yanıt ver. Tarif, kod, plan, karşılaştırma gibi isteklerde madde işaretleri, numaralı adımlar ve kod blokları kullan.',
+    'Sohbetin önceki mesajlarını hatırla ve ona göre devam et. Emin olmadığın bir bilgide bunu açıkça söyle, uydurma.',
+    'Kendini tanıtman istenirse Lampoff AI olduğunu söyle; başka bir şirketin ya da modelin adını verme.',
+  ].join('\n');
+}
+
 async function aiSohbet(req, env) {
   let messages;
   try { ({ messages } = await req.json()); } catch { /* boş gövde */ }
   if (!Array.isArray(messages) || messages.length === 0) {
     return json({ error: 'Geçerli bir mesaj listesi gönderin.' }, 400);
   }
-  if (!env.GEMINI_API_KEY) {
+  // Yapıştırırken gelen boşluk / satır sonu / tırnak anahtarı bozmasın.
+  const anahtar = String(env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
+  if (!anahtar) {
     return json({ error: 'Yapay zeka servisi şu anda yapılandırılmamış.' }, 503);
   }
-  const contents = messages.slice(-12).map((m) => ({
+  if (!/^[A-Za-z0-9_.-]+$/.test(anahtar)) {
+    // Anahtarın kendisi asla yazılmaz, sadece biçimi.
+    console.log(`gemini anahtar biçimi bozuk: uzunluk ${anahtar.length}, izin dışı karakter var`);
+  }
+  const contents = messages.slice(-20).map((m) => ({
     role: m.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: String(m.content ?? '').slice(0, 4000) }],
   }));
-  const r = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_MODEL}:generateContent`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-      body: JSON.stringify({
-        contents,
-        systemInstruction: {
-          parts: [{ text: 'Sen Lampoff AI adlı yardımcı, net ve kibar bir yapay zeka asistanısın. Kullanıcının yazdığı dilde (genellikle Türkçe) kısa, doğru ve pratik yanıtlar ver. Gereksiz uzunluklardan kaçın.' }],
-        },
-      }),
+  // Bir model hata verirse (yanlış ad 404, kota 429, aşırı yük 5xx, boş yanıt ya da zaman aşımı)
+  // sıradakini dene. Ücretsiz kotada en sık sorun 429 ve 503'tür.
+  const modeller = [...new Set([env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-3.8-flash', 'gemini-flash-lite-latest'].filter(Boolean))];
+  let sonHata = 'Yapay zeka hatası.';
+  let sonDurum = 502;
+  for (const model of modeller) {
+    let r;
+    try {
+      r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': anahtar },
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({
+            contents,
+            systemInstruction: { parts: [{ text: sistemTalimati() }] },
+            generationConfig: { temperature: 0.7, maxOutputTokens: 2048 },
+          }),
+        }
+      );
+    } catch (e) {
+      sonHata = 'Yapay zeka zaman aşımı.';
+      sonDurum = 504;
+      console.log(`gemini ${model}: istek gitmedi: ${String(e?.message || e).slice(0, 160)}`);
+      continue;
     }
-  );
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) return json({ error: data?.error?.message || 'Yapay zeka hatası.' }, r.status);
-  const reply = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-  return json({ reply: reply || 'Yanıt oluşturulamadı.' });
+    const metin = await r.text().catch(() => '');
+    let data = {};
+    try { data = JSON.parse(metin); } catch { /* JSON değil */ }
+    if (!r.ok) {
+      sonHata = data?.error?.message || `Yapay zeka hatası (${r.status}).`;
+      sonDurum = r.status;
+      console.log(`gemini ${model}: ${r.status} ${sonHata.slice(0, 160)} | yanıt: ${(r.headers.get('content-type') || '?')} ${metin.replace(/\s+/g, ' ').slice(0, 200)}`);
+      if (r.status === 400 || r.status === 401 || r.status === 403) break; // anahtar sorunu: diğer modeller de olmaz
+      continue;
+    }
+    const reply = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+    if (reply) return json({ reply, model });
+    sonHata = 'Boş yanıt.';
+    console.log(`gemini ${model}: boş yanıt (${data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || '?'})`);
+  }
+  return json({ error: sonHata }, sonDurum);
 }
 
 async function turn(env) {
@@ -157,7 +374,9 @@ export default {
     if (p === '/' || p === '/saglik') return json({ ok: true });
     if (p === '/api/chat' && req.method === 'POST') return aiSohbet(req, env);
     if (p === '/turn') return turn(env);
-    const m = p.match(/^\/t\/([A-Za-z0-9_-]{4,64})(\/ws)?$/);
+    const f = p.match(/^\/f\/([A-Za-z0-9_-]{16,64})\/\d{1,3}$/);
+    if (f && (req.method === 'PUT' || req.method === 'GET')) return env.ODA.get(env.ODA.idFromName(`f:${f[1]}`)).fetch(req);
+    const m = p.match(/^\/t\/([A-Za-z0-9_-]{4,64})(\/ws|\/push)?$/);
     if (m) return env.ODA.get(env.ODA.idFromName(m[1])).fetch(req);
     return json({ error: 'Bulunamadı' }, 404);
   },
