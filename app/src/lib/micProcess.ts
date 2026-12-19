@@ -107,6 +107,21 @@ export async function processMic(raw: MediaStreamTrack): Promise<MediaStreamTrac
     gain.connect(dest);
     ctx = c;
     gainNode = gain;
+    // If the audio engine stops (Bluetooth/headset switch, system sound change, a phone call),
+    // the processed track goes silent: try to restart it, else tell the call to send the raw mic.
+    const revive = () => {
+      if (ctx !== c || c.state === 'running') return;
+      void c.resume().catch(() => {}).then(() => {
+        window.setTimeout(() => {
+          if (ctx === c && c.state !== 'running') window.dispatchEvent(new CustomEvent('lp-mic-dead'));
+        }, 1500);
+      });
+    };
+    c.onstatechange = revive;
+    const watch = window.setInterval(() => {
+      if (ctx !== c) window.clearInterval(watch);
+      else revive();
+    }, 3000);
     (window as unknown as { lpMicChain?: string }).lpMicChain = last === src ? 'gain' : 'rnnoise+gain';
     return dest.stream.getAudioTracks()[0] || raw;
   } catch {

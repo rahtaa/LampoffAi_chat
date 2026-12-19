@@ -1,3 +1,4 @@
+import { diag, describePath } from '../lib/callDiag';
 import { notifyCover, setNativeCallActive } from '../lib/native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -66,9 +67,16 @@ export function useSecretVoiceCall({
   credentials,
   deviceId,
   alias,
-  onError,
+  onError: onErrorProp,
   onCallEnded,
 }: UseSecretVoiceCallOptions) {
+  const onError = useCallback(
+    (message: string) => {
+      diag(`hata: ${message}`);
+      onErrorProp(message);
+    },
+    [onErrorProp]
+  );
   const [callState, setCallState] = useState<VoiceCallState>('idle');
   const [peerAlias, setPeerAlias] = useState<string>('Arkadaş');
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -86,6 +94,8 @@ export function useSecretVoiceCall({
   const isCallerRef = useRef<boolean>(false);
   const renegotiatingRef = useRef<boolean>(false);
   const iceRestartedRef = useRef<boolean>(false);
+  const lastIceRestartRef = useRef<number>(0);
+  const lastDiagStateRef = useRef<string>('');
   const disconnectTimerRef = useRef<number | null>(null);
   const cameraHeldRef = useRef<boolean>(false);
 
@@ -170,6 +180,7 @@ export function useSecretVoiceCall({
   const callWasVideoRef = useRef(false);
 
   const cleanupMediaAndPeer = useCallback(() => {
+    if (pcRef.current) diag('görüşme kapandı');
     // Caller side: leave a record in the chat (missed / rejected / how long it lasted).
     if (isCallerRef.current && activeCallIdRef.current && mountedRef.current) {
       const video = callWasVideoRef.current || Boolean(localStreamRef.current?.getVideoTracks().length);
@@ -265,6 +276,7 @@ export function useSecretVoiceCall({
   const createPeerConnection = useCallback(
     (creds: SessionCredentials, callId: string): RTCPeerConnection => {
       const pc = new RTCPeerConnection(RTC_CONFIG);
+      diag(`görüşme başlıyor, TURN aktarıcı ${hasRelayServer() ? 'var' : 'YOK'}, ${navigator.userAgent.includes('Electron') ? 'masaüstü' : /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'tarayıcı'}`);
 
       pc.onicecandidate = (event) => {
         if (!event.candidate || activeCallIdRef.current !== callId) return;
@@ -297,6 +309,12 @@ export function useSecretVoiceCall({
         if (activeCallIdRef.current !== callId) return;
         const conn = pc.connectionState;
         const ice = pc.iceConnectionState;
+        const stateKey = `${conn}/${ice}`;
+        if (stateKey !== lastDiagStateRef.current) {
+          lastDiagStateRef.current = stateKey;
+          diag(`bağlantı=${conn} ice=${ice} (${isCallerRef.current ? 'arayan' : 'aranan'}, ${callId.slice(0, 6)})`);
+          if (conn === 'connected') void describePath(pc).then((d) => diag(d));
+        }
 
         const clearGrace = () => {
           if (disconnectTimerRef.current !== null) {
@@ -314,9 +332,19 @@ export function useSecretVoiceCall({
         } else if (conn === 'failed' || ice === 'failed' || conn === 'disconnected' || ice === 'disconnected') {
           // A phone call, network switch (Wi-Fi <-> mobile) or a short drop. Do not hang up:
           // try an ICE restart (caller side) and give it time to come back.
-          if (callStateRef.current === 'connected' && isCallerRef.current && !iceRestartedRef.current && (conn === 'failed' || ice === 'failed')) {
-            iceRestartedRef.current = true;
-            void restartIceRef.current?.();
+          // Keep trying every 15 s while the grace time runs (once was not enough: a call
+          // dropped after a few minutes). The callee asks the caller, who owns the offer.
+          if (callStateRef.current === 'connected' && (conn === 'failed' || ice === 'failed' || ice === 'disconnected')) {
+            const tryRestart = () => {
+              if (activeCallIdRef.current !== callId || pc.connectionState === 'connected') return;
+              if (Date.now() - lastIceRestartRef.current < 15000) return;
+              lastIceRestartRef.current = Date.now();
+              iceRestartedRef.current = true;
+              if (isCallerRef.current) void restartIceRef.current?.();
+              else void sendEncryptedSignal(creds, 'call-hold', callId, 'ice').catch(() => {});
+            };
+            tryRestart();
+            for (const ms of [16000, 32000, 48000, 64000]) window.setTimeout(tryRestart, ms);
           }
           if (disconnectTimerRef.current === null) {
             disconnectTimerRef.current = window.setTimeout(() => {
@@ -344,14 +372,30 @@ export function useSecretVoiceCall({
 
       return pc;
     },
-    [cleanupMediaAndPeer, flushOutgoingIce, onError]
+    [cleanupMediaAndPeer, flushOutgoingIce, onError, sendEncryptedSignal]
   );
+
+  /** Let the camera picture use up to ~4 Mbit/s (the browser default keeps 1080p soft). */
+  const boostVideo = async (pc: RTCPeerConnection) => {
+    for (const sender of pc.getSenders()) {
+      if (sender.track?.kind !== 'video' || sender.track.contentHint === 'detail') continue;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) continue;
+        params.encodings[0].maxBitrate = 4_000_000;
+        await sender.setParameters(params);
+      } catch {
+        // older browsers: keep the default
+      }
+    }
+  };
 
   const videoConstraints = (): MediaTrackConstraints => ({
     facingMode: facingRef.current,
-    width: { ideal: 640 },
-    height: { ideal: 480 },
-    frameRate: { ideal: 24, max: 30 },
+    // 1080p: sharper picture; WebRTC still lowers it by itself on a weak connection.
+    width: { ideal: 1920 },
+    height: { ideal: 1080 },
+    frameRate: { ideal: 60, max: 60 }, // cameras that cannot do 60 give 30
   });
 
   /** Microphone, plus the camera for a video call. Falls back to voice only if the camera fails. */
@@ -406,6 +450,7 @@ export function useSecretVoiceCall({
 
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: hasVideo });
       await pc.setLocalDescription(offer);
+      void boostVideo(pc);
 
       await sendEncryptedSignal(credentials, 'call-offer', callId, offer.sdp || '');
     } catch (err: unknown) {
@@ -463,6 +508,7 @@ export function useSecretVoiceCall({
 
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+      void boostVideo(pc);
 
       await sendEncryptedSignal(credentials, 'call-answer', callId, answer.sdp || '');
       // Tell the person's other devices (same room) that this one took the call, so they stop
@@ -565,6 +611,7 @@ export function useSecretVoiceCall({
       renegotiatingRef.current = true;
       const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
       await pc.setLocalDescription(offer);
+      void boostVideo(pc);
       await sendEncryptedSignal(credentials, 'call-offer', callId, offer.sdp || '');
     },
     [credentials, sendEncryptedSignal]
@@ -867,6 +914,7 @@ export function useSecretVoiceCall({
           await pc.setRemoteDescription({ type: 'offer', sdp: payload.b });
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
+          void boostVideo(pc);
           if (credentials) await sendEncryptedSignal(credentials, 'call-answer', callId, answer.sdp || '');
         } catch {
           // ignore a broken renegotiation; the call keeps running as before
@@ -887,6 +935,15 @@ export function useSecretVoiceCall({
           return;
         }
         if (peerDeviceRef.current && payload.s && payload.s !== peerDeviceRef.current) return;
+        if (payload.b === 'ice') {
+          diag('karşı taraf bağlantıyı kaybetti, yeniden bağlanılıyor');
+          // The other side lost the connection: the caller starts a fresh ICE round.
+          if (isCallerRef.current && Date.now() - lastIceRestartRef.current > 10000) {
+            lastIceRestartRef.current = Date.now();
+            void restartIceRef.current?.();
+          }
+          return;
+        }
         if (payload.b === 'screen-on' || payload.b === 'screen-off') setPeerSharing(payload.b === 'screen-on');
         else setPeerOnHold(payload.b === 'on');
         return;
@@ -983,6 +1040,7 @@ export function useSecretVoiceCall({
 
       if (payload.t === 'call-hangup' || payload.t === 'call-reject') {
         if (activeCallIdRef.current !== callId) return;
+        diag(payload.t === 'call-hangup' ? 'karşı taraf kapattı' : 'karşı taraf reddetti');
         if (payload.t === 'call-reject' && renegotiatingRef.current && callStateRef.current === 'connected') {
           // Older app on the other side cannot switch to video: keep the voice call.
           renegotiatingRef.current = false;
@@ -1010,6 +1068,65 @@ export function useSecretVoiceCall({
       cleanupMediaAndPeer();
     };
   }, [cleanupMediaAndPeer]);
+
+  // Mic engine stopped: send the raw microphone instead of silence.
+  useEffect(() => {
+    const onDead = () => {
+      const pc = pcRef.current;
+      const raw = localStreamRef.current?.getAudioTracks()[0];
+      const sender = pc?.getSenders().find((x) => x.track?.kind === 'audio');
+      if (!pc || !raw || !sender || sender.track === raw) return;
+      raw.enabled = !isMutedRef.current;
+      diag('mikrofon işleme durdu, ham mikrofona geçildi');
+      void sender.replaceTrack(raw).catch(() => {});
+    };
+    window.addEventListener('lp-mic-dead', onDead);
+    return () => window.removeEventListener('lp-mic-dead', onDead);
+  }, []);
+
+  // While connected, note every 20 s how much sound goes out and comes in, and how loud the
+  // mic is: "I hear him, he does not hear me" shows up here.
+  useEffect(() => {
+    if (callState !== 'connected') return;
+    let lastOut = -1;
+    let lastIn = -1;
+    let silentRounds = 0;
+    const tick = async () => {
+      const pc = pcRef.current;
+      if (!pc) return;
+      try {
+        const stats = await pc.getStats();
+        let out = 0;
+        let inn = 0;
+        let level = -1;
+        stats.forEach((r: any) => {
+          if (r.type === 'outbound-rtp' && r.kind === 'audio') out += r.bytesSent || 0;
+          if (r.type === 'inbound-rtp' && r.kind === 'audio') inn += r.bytesReceived || 0;
+          if (r.type === 'media-source' && r.kind === 'audio' && typeof r.audioLevel === 'number') level = r.audioLevel;
+        });
+        if (lastOut >= 0) {
+          const dOut = Math.round((out - lastOut) / 1024);
+          const dIn = Math.round((inn - lastIn) / 1024);
+          const lv = level >= 0 ? ` mik=%${Math.round(level * 100)}` : '';
+          diag(`ses: giden +${dOut} KB, gelen +${dIn} KB${lv}${isMutedRef.current ? ' (sessizde)' : ''}`);
+          // Sending, not muted, but the mic chain gives pure silence for a minute: use the raw mic.
+          if (!isMutedRef.current && level === 0) silentRounds += 1;
+          else silentRounds = 0;
+          if (silentRounds >= 3) {
+            silentRounds = 0;
+            window.dispatchEvent(new CustomEvent('lp-mic-dead'));
+          }
+        }
+        lastOut = out;
+        lastIn = inn;
+      } catch {
+        // stats not available
+      }
+    };
+    void tick();
+    const t = window.setInterval(() => void tick(), 20000);
+    return () => window.clearInterval(t);
+  }, [callState]);
 
   return {
     callState,

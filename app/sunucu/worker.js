@@ -51,13 +51,17 @@ export class Oda extends DurableObject {
     this.sql.exec('CREATE TABLE IF NOT EXISTS p (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
     // la: iPhone 17.2+ canlı etkinlik başlatma anahtarı (lamba için kısa sarı ışık)
     try { this.sql.exec('ALTER TABLE p ADD COLUMN la TEXT'); } catch { /* zaten var */ }
+    // Android bildirim kayıtları (Firebase): cihaz kimliği -> FCM anahtarı
+    this.sql.exec('CREATE TABLE IF NOT EXISTS f (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
     this.sonBildirim = new Map();
   }
 
   // Zarftaki açık ipucuna göre (m: mesaj, l: lamba, c: arama) kayıtlı iPhone'lara sıradan
   // görünen bir "Lampoff AI" bildirimi gönderir. Gönderen cihaz (pid) atlanır.
   bildir(ipucu, gonderen) {
-    if (!['m', 'l', 'c'].includes(ipucu) || !this.env.APNS_KEY) return;
+    if (!['m', 'l', 'c'].includes(ipucu)) return;
+    this.fcmBildir(ipucu, gonderen);
+    if (!this.env.APNS_KEY) return;
     const simdi = Date.now();
     const kayitlar = this.sql.exec('SELECT pid, token, la FROM p').toArray();
     for (const k of kayitlar) {
@@ -81,10 +85,36 @@ export class Oda extends DurableObject {
     }
   }
 
+  // Android: içeriksiz bir "uyan" sinyali (yalnızca h: m/l/c). Gönderen cihaz atlanır.
+  fcmBildir(ipucu, gonderen) {
+    if (!this.env.FCM_SA) return;
+    for (const k of this.sql.exec('SELECT pid, token FROM f').toArray()) {
+      if (k.pid === gonderen) continue;
+      const anahtar = `f:${k.pid}:${ipucu}`;
+      if (ipucu === 'm' && Date.now() - (this.sonBildirim.get(anahtar) || 0) < 20000) continue;
+      this.sonBildirim.set(anahtar, Date.now());
+      this.ctx.waitUntil(fcmGonder(this.env, k.token, ipucu).then((durum) => {
+        if (durum === 404) this.sql.exec('DELETE FROM f WHERE pid = ?', k.pid);
+      }).catch(() => {}));
+    }
+  }
+
   async pushKayit(req) {
     let veri;
     try { veri = await req.json(); } catch { return json({ error: 'Geçersiz' }, 400); }
     const pid = String(veri?.pid || '');
+    if (veri && 'fcm' in veri) {
+      const fcm = String(veri.fcm || '');
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (fcm && !/^[A-Za-z0-9_:\-]{20,400}$/.test(fcm))) return json({ error: 'Geçersiz' }, 400);
+      if (!fcm) {
+        this.sql.exec('DELETE FROM f WHERE pid = ?', pid);
+        return json({ ok: true });
+      }
+      this.sql.exec('INSERT OR REPLACE INTO f (pid, token, t) VALUES (?, ?, ?)', pid, fcm, Date.now());
+      this.sql.exec('DELETE FROM f WHERE token = ? AND pid != ?', fcm, pid);
+      this.sql.exec('DELETE FROM f WHERE pid NOT IN (SELECT pid FROM f ORDER BY t DESC LIMIT 10)');
+      return json({ ok: true, fcm: Boolean(this.env.FCM_SA) });
+    }
     const token = String(veri?.token || '');
     const la = String(veri?.la || '');
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (token && !/^[0-9a-fA-F]{32,200}$/.test(token)) || (la && !/^[0-9a-fA-F]{32,200}$/.test(la))) {
@@ -272,6 +302,54 @@ async function apnsLamba(env, la) {
     body: JSON.stringify({ aps }),
   });
   return r.status;
+}
+
+// --- Android bildirimleri (Firebase Cloud Messaging HTTP v1). Gizli anahtar: FCM_SA
+// (Firebase > Proje ayarları > Hizmet hesapları > yeni özel anahtar; JSON dosyasının tamamı).
+// Bildirimde mesaj içeriği yok: yalnızca h (m mesaj, l lamba, c arama).
+let fcmErisim = { deger: '', bitis: 0 };
+
+async function fcmAnahtari(env) {
+  const simdi = Math.floor(Date.now() / 1000);
+  if (fcmErisim.deger && simdi < fcmErisim.bitis - 120) return fcmErisim.deger;
+  const sa = JSON.parse(env.FCM_SA);
+  const pem = String(sa.private_key).replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const anahtar = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const govde = `${b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64url(JSON.stringify({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: simdi,
+    exp: simdi + 3600,
+  }))}`;
+  const imza = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', anahtar, new TextEncoder().encode(govde));
+  const yanit = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${govde}.${b64url(imza)}`,
+  });
+  const veri = await yanit.json();
+  if (!veri.access_token) throw new Error(`fcm oauth ${yanit.status}`);
+  fcmErisim = { deger: veri.access_token, bitis: simdi + (Number(veri.expires_in) || 3600) };
+  return fcmErisim.deger;
+}
+
+async function fcmGonder(env, token, ipucu) {
+  const sa = JSON.parse(env.FCM_SA);
+  const yanit = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${await fcmAnahtari(env)}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      message: {
+        token,
+        data: { h: ipucu },
+        android: { priority: 'HIGH', ttl: ipucu === 'm' ? '86400s' : '60s', collapse_key: ipucu === 'l' ? 'lampoff-lamp' : 'lampoff-tip' },
+      },
+    }),
+  });
+  if (yanit.status !== 200) console.log('fcm', yanit.status, (await yanit.text()).slice(0, 200));
+  return yanit.status;
 }
 
 function sistemTalimati() {

@@ -7,6 +7,7 @@ interface LampoffNativeBridge {
   notify?: (kind: string) => void;
   callActive?: (on: boolean) => void;
   watch?: (relayUrl: string, topic: string, seenMs: number) => void;
+  pushId?: (pid: string) => void;
   liveLoc?: (json: string) => void;
 }
 
@@ -63,7 +64,11 @@ export function setNativeCallActive(on: boolean): void {
 /** Tell the Android shell which channel to check while the app is closed. Ciphertext only. */
 export function nativeWatch(relayUrl: string, topic: string, seenMs: number): void {
   try {
-    bridge()?.watch?.(relayUrl, topic, seenMs);
+    const b = bridge();
+    // Android with Firebase: the shell registers this id with its push token, so the
+    // server can skip this phone when it sends something itself.
+    b?.pushId?.(pushPid());
+    b?.watch?.(relayUrl, topic, seenMs);
   } catch {
     // ignore
   }
@@ -81,6 +86,11 @@ export function pushPid(): string {
     localStorage.setItem('lampoff_push_pid', id);
   }
   return id;
+}
+
+/** Android shell that can take closed-app wake-ups (Firebase); its pid goes on each send. */
+export function hasNativePush(): boolean {
+  return Boolean(bridge()?.pushId);
 }
 
 export function pushToken(): string | null {

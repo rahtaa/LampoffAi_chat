@@ -1,6 +1,6 @@
 import type { EncryptedEnvelope } from './crypto';
 import { RELAY_URL } from './config';
-import { nativeWatch, pushPid, pushToken, registerPush } from './native';
+import { hasNativePush, nativeWatch, pushPid, pushToken, registerPush } from './native';
 
 export type TransportStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -50,7 +50,7 @@ function publishUrl(base: TransportBase, topicId: string): string {
   if (base.kind !== 'relay') return `${base.url}/${t}`;
   // iPhones registered for closed-app tips: tell the server which device sent it, so the
   // sender does not get its own tip.
-  return pushToken() ? `${base.url}/t/${t}?p=${pushPid()}` : `${base.url}/t/${t}`;
+  return pushToken() || hasNativePush() ? `${base.url}/t/${t}?p=${pushPid()}` : `${base.url}/t/${t}`;
 }
 
 // --- Worker (Cloudflare Durable Object) helpers: times are in ms, keeps 7 days ---

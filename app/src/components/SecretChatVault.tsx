@@ -119,6 +119,7 @@ import { StickerView } from './StickerView';
 import { encodeStickerMessage, parseStickerMessage, STICKERS } from '../lib/stickers';
 import { EntryLockSettings } from './EntryLockSettings';
 import { MicSettings } from './MicSettings';
+import { CallDiagPanel } from './CallDiagPanel';
 import { ZoomImage } from './ZoomImage';
 import { showPresenceEnabled } from '../lib/appLock';
 import { AppIconSettings } from './AppIconSettings';
@@ -273,10 +274,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     return () => window.clearInterval(timer);
   }, [ringing]);
 
-  const holdCamera = voiceCall.holdCamera;
-  useEffect(() => {
-    holdCamera(!isVisible);
-  }, [holdCamera, isVisible, voiceCall.localStream]);
+  // Melis: the camera keeps going for the other person on the AI screen and when the
+  // window is minimised (it used to pause there). Only "Kamera kapat" turns it off.
 
   useEffect(() => {
     if (peerOnline) {
@@ -3538,6 +3537,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
             <div className="border-t border-slate-800 pt-4">
               <MicSettings />
+            </div>
+
+            <div className="border-t border-slate-800 pt-4">
+              <CallDiagPanel />
             </div>
 
             <AppIconSettings />
