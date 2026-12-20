@@ -140,6 +140,16 @@ type VaultTab = 'chat' | 'connect' | 'guide';
 
 const REACTION_OPTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
+/** Place the reaction menu just above its message (or below it near the top of the screen). */
+function reactMenuStyle(id: string, own: boolean): React.CSSProperties {
+  const el = document.querySelector(`[data-msg-wrap="${CSS.escape(id)}"]`);
+  const r = el?.getBoundingClientRect();
+  if (!r) return { left: 12, bottom: 96 };
+  const vw = window.innerWidth;
+  const side = own ? { right: Math.max(8, vw - r.right) } : { left: Math.max(8, r.left) };
+  return r.top > 140 ? { ...side, bottom: window.innerHeight - r.top + 6 } : { ...side, top: Math.min(r.bottom + 6, window.innerHeight - 140) };
+}
+
 function formatLastSeen(t: number): string {
   const d = new Date(t);
   const now = new Date();
@@ -227,6 +237,32 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   const isVisibleRef = useRef<boolean>(isVisible);
   const transportStatusRef = useRef<TransportStatus>(transportStatus);
   const seenEventIdsRef = useRef<Set<string>>(new Set());
+  // Reactions that arrived before the message they belong to (history replay, slow phone):
+  // kept until that message shows up, instead of being lost.
+  const pendingReactsRef = useRef<{ topic: string; id: string; targetId: string; s: string; reaction: string; at: number }[]>([]);
+  useEffect(() => {
+    const pending = pendingReactsRef.current;
+    if (pending.length === 0) return;
+    const now = Date.now();
+    const ready = pending.filter((r) => messages.some((m) => m.id === r.targetId));
+    pendingReactsRef.current = pending.filter((r) => !ready.includes(r) && now - r.at < 10 * 60 * 1000);
+    if (ready.length === 0) return;
+    for (const r of ready) markGone(r.topic, [`r:${r.id}`]);
+    setMessages((prev) => {
+      const next = prev.map((msg) => {
+        const mine = ready.filter((r) => r.targetId === msg.id);
+        if (mine.length === 0) return msg;
+        const reactions = { ...(msg.reactions || {}) };
+        for (const r of mine) {
+          if (reactions[r.s] === r.reaction) delete reactions[r.s];
+          else reactions[r.s] = r.reaction;
+        }
+        return { ...msg, reactions };
+      });
+      saveTopicMessages(ready[0].topic, next);
+      return next;
+    });
+  }, [messages]);
   // Delivery receipts: ids we already acknowledged this session + ids waiting to be acked
   const ackedIdsRef = useRef<Set<string>>(new Set());
   const pendingAckIdsRef = useRef<Set<string>>(new Set());
@@ -678,8 +714,19 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
         seenEventIdsRef.current.add(decrypted.id);
         // Already applied before a reload: replaying it from history would toggle it off.
         if (isGone(creds.topicId, `r:${decrypted.id}`)) return;
-        markGone(creds.topicId, [`r:${decrypted.id}`]);
         setMessages((prev) => {
+          if (!prev.some((msg) => msg.id === decrypted.targetId)) {
+            pendingReactsRef.current.push({
+              topic: creds.topicId,
+              id: decrypted.id,
+              targetId: decrypted.targetId!,
+              s: decrypted.s,
+              reaction: decrypted.reaction!,
+              at: Date.now(),
+            });
+            return prev;
+          }
+          markGone(creds.topicId, [`r:${decrypted.id}`]);
           const next = prev.map((msg) => {
             if (msg.id !== decrypted.targetId) return msg;
             const currentReactions = { ...(msg.reactions || {}) };
@@ -2811,6 +2858,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       key={msg.id}
                       id={`msg-${msg.id}`}
                       className={`relative flex flex-col transition-shadow ${msg.isOwn ? 'items-end' : 'items-start'}`}
+                      data-msg-wrap={msg.id}
                       {...swipeHandlers(msg)}
                     >
                       {swipe?.id === msg.id && (
@@ -3041,11 +3089,18 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                           />,
                           document.body
                         )}
-                        {reactingMessageId === msg.id && (
+                        {reactingMessageId === msg.id && createPortal(
+                          // In the page's top layer (like its backdrop): on iPhone the scrolling
+                          // chat list is its own layer, so a menu inside it sat UNDER the
+                          // backdrop and every emoji tap only closed the menu.
                           <div
                             role="menu"
                             aria-label="Tepki seç"
-                            className={`absolute bottom-full z-[66] mb-1.5 flex flex-col gap-1.5 ${msg.isOwn ? 'right-0 items-end' : 'left-0 items-start'}`}
+                            data-no-hide="true"
+                            onTouchStart={(e) => e.stopPropagation()}
+                            onTouchEnd={(e) => e.stopPropagation()}
+                            style={reactMenuStyle(msg.id, msg.isOwn)}
+                            className={`fixed z-[66] flex flex-col gap-1.5 ${msg.isOwn ? 'items-end' : 'items-start'}`}
                           >
                             <div className="flex items-center gap-0.5 rounded-full border border-slate-700 bg-[#1B1F27] p-1 shadow-2xl">
                               {REACTION_OPTIONS.map((emoji) => (
@@ -3087,7 +3142,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                                 </button>
                               )}
                             </div>
-                          </div>
+                          </div>,
+                          document.body
                         )}
                       </div>
                     </div>
