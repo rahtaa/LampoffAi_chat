@@ -1,3 +1,4 @@
+import { myPersonId } from './person';
 // Small bridge to the app shells (Android WebView "LampoffNative", Electron/desktop
 // HTML5 notifications). Every notification looks like an ordinary "Lampoff AI" tip and
 // never carries message text, names or anything from the private room.
@@ -41,9 +42,20 @@ export function notifyCover(kind: 'msg' | 'call'): void {
     }
     return;
   }
+  // Melis: a call shows the same ordinary "finished task" tip as a message, never "call".
+  const body = COVER_TEXTS[Math.floor(Math.random() * COVER_TEXTS.length)];
+  const ios = (window as unknown as { webkit?: { messageHandlers?: { lpNotify?: { postMessage: (m: string) => void } } } }).webkit
+    ?.messageHandlers?.lpNotify;
+  if (ios) {
+    try {
+      ios.postMessage(body);
+    } catch {
+      // ignore
+    }
+    return;
+  }
   try {
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      const body = kind === 'call' ? 'Sesli asistan seni bekliyor.' : COVER_TEXTS[Math.floor(Math.random() * COVER_TEXTS.length)];
       const n = new Notification('Lampoff AI', { body, tag: 'lampoff-tip', silent: kind !== 'call' });
       n.onclick = () => window.focus();
     }
@@ -108,7 +120,8 @@ function laToken(): string {
 export async function registerPush(relayUrl: string, topic: string): Promise<void> {
   const token = pushToken();
   if (!token) return;
-  const la = laToken();
+  // What is registered: a change in either token or in the person code registers again.
+  const la = laToken() + myPersonId();
   // Register again every few hours: the server drops a registration when Apple rejects a
   // token once, and a flag that never expires kept such a phone unregistered for good.
   const flag = `lampoff_push_reg_${topic}`;
@@ -118,7 +131,7 @@ export async function registerPush(relayUrl: string, topic: string): Promise<voi
     const r = await fetch(`${relayUrl}/t/${encodeURIComponent(topic)}/push`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ pid: pushPid(), token, ...(la ? { la } : {}) }),
+      body: JSON.stringify({ pid: pushPid(), token, o: myPersonId(), ...(laToken() ? { la: laToken() } : {}) }),
     });
     console.info('[lampoff] push register', r.status);
     if (r.ok) localStorage.setItem(flag, `${token}${la}|${Date.now()}`);

@@ -51,6 +51,8 @@ export class Oda extends DurableObject {
     this.sql.exec('CREATE TABLE IF NOT EXISTS p (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
     // la: iPhone 17.2+ canlı etkinlik başlatma anahtarı (lamba için kısa sarı ışık)
     try { this.sql.exec('ALTER TABLE p ADD COLUMN la TEXT'); } catch { /* zaten var */ }
+    // o: kişi kodu (aynı kişinin cihazları aynı kodu taşır); arayan kişinin kendi cihazları atlanır
+    try { this.sql.exec('ALTER TABLE p ADD COLUMN o TEXT'); } catch { /* zaten var */ }
     // Android bildirim kayıtları (Firebase): cihaz kimliği -> FCM anahtarı
     this.sql.exec('CREATE TABLE IF NOT EXISTS f (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
     this.sonBildirim = new Map();
@@ -58,27 +60,19 @@ export class Oda extends DurableObject {
 
   // Zarftaki açık ipucuna göre (m: mesaj, l: lamba, c: arama) kayıtlı iPhone'lara sıradan
   // görünen bir "Lampoff AI" bildirimi gönderir. Gönderen cihaz (pid) atlanır.
-  bildir(ipucu, gonderen) {
+  bildir(ipucu, gonderen, kisi = '') {
     if (!['m', 'l', 'c'].includes(ipucu)) return;
     this.fcmBildir(ipucu, gonderen);
     if (!this.env.APNS_KEY) return;
     const simdi = Date.now();
-    const kayitlar = this.sql.exec('SELECT pid, token, la FROM p').toArray();
+    const kayitlar = this.sql.exec('SELECT pid, token, la, o FROM p').toArray();
     for (const k of kayitlar) {
       if (k.pid === gonderen) continue;
+      if (kisi && k.o === kisi) continue; // arayanın kendi diğer cihazı
       const anahtar = `${k.pid}:${ipucu}`;
       // mesajlarda en çok 30 saniyede bir bildirim (art arda yağmasın)
       if (ipucu === 'm' && simdi - (this.sonBildirim.get(anahtar) || 0) < 30000) continue;
       this.sonBildirim.set(anahtar, simdi);
-      if (ipucu === 'l' && k.la) {
-        // Lamba: Dynamic Island / kilit ekranında kısa sarı ışık; olmazsa normal bildirim.
-        this.ctx.waitUntil(apnsLamba(this.env, k.la).then((durum) => {
-          if (durum === 200) return;
-          if (durum === 410 || durum === 400) this.sql.exec('UPDATE p SET la = NULL WHERE pid = ?', k.pid);
-          return apnsGonder(this.env, k.token, ipucu);
-        }).catch(() => {}));
-        continue;
-      }
       this.ctx.waitUntil(apnsGonder(this.env, k.token, ipucu).then((durum) => {
         if (durum === 410 || durum === 400) this.sql.exec('DELETE FROM p WHERE pid = ?', k.pid);
       }).catch(() => {}));
@@ -117,6 +111,7 @@ export class Oda extends DurableObject {
     }
     const token = String(veri?.token || '');
     const la = String(veri?.la || '');
+    const o = /^[A-Z2-9]{8}$/.test(String(veri?.o || '')) ? String(veri.o) : null;
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (token && !/^[0-9a-fA-F]{32,200}$/.test(token)) || (la && !/^[0-9a-fA-F]{32,200}$/.test(la))) {
       return json({ error: 'Geçersiz' }, 400);
     }
@@ -124,7 +119,7 @@ export class Oda extends DurableObject {
       this.sql.exec('DELETE FROM p WHERE pid = ?', pid);
       return json({ ok: true });
     }
-    this.sql.exec('INSERT OR REPLACE INTO p (pid, token, t, la) VALUES (?, ?, ?, ?)', pid, token, Date.now(), la || null);
+    this.sql.exec('INSERT OR REPLACE INTO p (pid, token, t, la, o) VALUES (?, ?, ?, ?, ?)', pid, token, Date.now(), la || null, o);
     // aynı anahtar başka kimlikle kayıtlıysa eskisini sil; en çok 10 cihaz
     this.sql.exec('DELETE FROM p WHERE token = ? AND pid != ?', token, pid);
     this.sql.exec('DELETE FROM p WHERE pid NOT IN (SELECT pid FROM p ORDER BY t DESC LIMIT 10)');
@@ -159,7 +154,7 @@ export class Oda extends DurableObject {
     for (const ws of this.ctx.getWebSockets()) {
       try { ws.send(metin); } catch { /* kopmuş bağlantı */ }
     }
-    if (typeof zarf.h === 'string') this.bildir(zarf.h, gonderen);
+    if (typeof zarf.h === 'string') this.bildir(zarf.h, gonderen, typeof zarf.o === 'string' ? zarf.o.slice(0, 16) : '');
     return kayit;
   }
 
@@ -257,9 +252,12 @@ async function apnsAnahtari(env) {
 }
 
 async function apnsGonder(env, token, ipucu) {
-  const metin = ipucu === 'l' ? '💡' : ipucu === 'c' ? 'Sesli asistan seni bekliyor.' : IPUCLARI[Math.floor(Math.random() * IPUCLARI.length)];
-  const aps = { alert: { title: 'Lampoff AI', body: metin }, 'thread-id': 'lampoff' };
-  if (ipucu !== 'l') aps.sound = 'default';
+  // Melis: arama da sıradan bir "iş bitti" ipucu gibi görünür, "arama" demez.
+  const metin = ipucu === 'l' ? '💡' : IPUCLARI[Math.floor(Math.random() * IPUCLARI.length)];
+  // Lamba (Melis): yazısız, yalnızca "tık" sesi; sessiz moddaki telefon sadece titrer.
+  const aps = ipucu === 'l'
+    ? { sound: 'tik.wav' }
+    : { alert: { title: 'Lampoff AI', body: metin }, 'thread-id': 'lampoff', sound: 'default' };
   const sunucu = env.APNS_URL || (env.APNS_SANDBOX === '1' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com');
   const r = await fetch(`${sunucu}/3/device/${token}`, {
     method: 'POST',
@@ -268,8 +266,8 @@ async function apnsGonder(env, token, ipucu) {
       'apns-topic': env.APNS_TOPIC || 'com.gulcebi.lampoffai',
       'apns-push-type': 'alert',
       'apns-priority': '10',
-      'apns-collapse-id': ipucu === 'l' ? 'lampoff-lamp' : 'lampoff-tip',
-      'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
+      ...(ipucu === 'l' ? {} : { 'apns-collapse-id': 'lampoff-tip' }),
+      'apns-expiration': String(Math.floor(Date.now() / 1000) + (ipucu === 'l' ? 60 : 3600)),
     },
     body: JSON.stringify({ aps, lp: ipucu }),
   });

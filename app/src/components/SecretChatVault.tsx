@@ -282,6 +282,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     credentials,
     deviceId: prefs.deviceId,
     alias: prefs.alias,
+    roomVisible: isVisible,
     onError: (msg) => setErrorBanner(msg),
     onCallEnded: (info) => {
       void sendCallLogRef.current?.(encodeCallLog({ r: info.outcome, v: info.video, d: info.seconds }));
@@ -304,12 +305,13 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
   // Never send camera picture while the AI screen is shown.
   // Incoming private call: a soft "tik tik" every few seconds instead of a ringtone.
   const ringing = voiceCall.callState === 'ringing';
+  // Melis: no sound on the AI screen (a plain tip comes instead); it starts when the room opens.
   useEffect(() => {
-    if (!ringing) return;
+    if (!ringing || !isVisible) return;
     playTickTick();
     const timer = window.setInterval(playTickTick, 3500);
     return () => window.clearInterval(timer);
-  }, [ringing]);
+  }, [ringing, isVisible]);
 
   // Melis: the camera keeps going for the other person on the AI screen and when the
   // window is minimised (it used to pause there). Only "Kamera kapat" turns it off.

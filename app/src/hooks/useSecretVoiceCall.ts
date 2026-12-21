@@ -26,6 +26,8 @@ interface UseSecretVoiceCallOptions {
   credentials: SessionCredentials | null;
   deviceId: string;
   alias: string;
+  /** Whether the private room is on screen (false on the AI screen). */
+  roomVisible?: boolean;
   onError: (msg: string) => void;
   /** Caller side only: how the call ended, to put a record into the chat. */
   onCallEnded?: (info: { outcome: 'missed' | 'rejected' | 'done'; video: boolean; seconds: number }) => void;
@@ -68,9 +70,12 @@ export function useSecretVoiceCall({
   credentials,
   deviceId,
   alias,
+  roomVisible = true,
   onError: onErrorProp,
   onCallEnded,
 }: UseSecretVoiceCallOptions) {
+  const roomVisibleRef = useRef(roomVisible);
+  roomVisibleRef.current = roomVisible;
   const onError = useCallback(
     (message: string) => {
       diag(`hata: ${message}`);
@@ -145,7 +150,8 @@ export function useSecretVoiceCall({
       creds: SessionCredentials,
       type: 'call-offer' | 'call-answer' | 'call-ice' | 'call-hangup' | 'call-reject' | 'call-hold',
       callId: string,
-      body: string
+      body: string,
+      extra?: Partial<DecryptedPayload>
     ) => {
       const chunks = splitMessageForTransport(body || '', 1200);
       const groupId = generateRandomId();
@@ -163,6 +169,7 @@ export function useSecretVoiceCall({
           b: chunks[i],
           ts: now,
           callId,
+          ...(extra || {}),
           ...(chunks.length > 1 ? { gid: groupId, part: i + 1, total: chunks.length } : {}),
         };
         const envelope = await encryptPayload(creds.aesKey, payload);
@@ -455,7 +462,7 @@ export function useSecretVoiceCall({
       await pc.setLocalDescription(offer);
       void boostVideo(pc);
 
-      await sendEncryptedSignal(credentials, 'call-offer', callId, offer.sdp || '');
+      await sendEncryptedSignal(credentials, 'call-offer', callId, offer.sdp || '', { nc: 1 });
     } catch (err: unknown) {
       onError(
         err instanceof Error ? err.message : 'Mikrofon izni alınamadı veya arama başlatılamadı.'
@@ -992,8 +999,9 @@ export function useSecretVoiceCall({
           setIncomingOffer(offer);
           setPeerAlias(offer.peerAlias);
           setCallState('ringing');
-          if (document.visibilityState !== 'visible') notifyCover('call');
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          // Melis: on the AI screen or with the app away, no ringing: one ordinary tip only.
+          if (document.visibilityState !== 'visible' || !roomVisibleRef.current) notifyCover('call');
+          else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate([40, 80, 40]);
           }
         };

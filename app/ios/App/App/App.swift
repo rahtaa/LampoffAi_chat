@@ -7,6 +7,7 @@ import CoreMotion
 import LocalAuthentication
 import CryptoKit
 import WebKit
+import UserNotifications
 
 /// Tells the page when a real phone call (or another calling app) is connected, so the
 /// private call mutes both ways without hanging up.
@@ -230,6 +231,44 @@ final class BioAuth: NSObject, WKScriptMessageHandler {
 
 /// Home screen icon: the page asks for "default", "calc", "notes" or "weather".
 /// (iOS keeps the app name; it shows its own short notice when the icon changes.)
+/// The page asks for one plain "Lampoff AI" tip (a call while the AI screen is shown). iPhone
+/// shows our own notifications in front only if we say so, hence the delegate.
+final class NotifyBridge: NSObject, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+    static let shared = NotifyBridge()
+    private var installed = false
+
+    func install(retries: Int = 10) {
+        guard !installed else { return }
+        guard let web = CapacitorView.current?.webView else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.install(retries: retries - 1) }
+            }
+            return
+        }
+        installed = true
+        web.configuration.userContentController.add(self, name: "lpNotify")
+        if UNUserNotificationCenter.current().delegate == nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
+    }
+
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        let content = UNMutableNotificationContent()
+        content.title = "Lampoff AI"
+        content.body = (message.body as? String) ?? "Yanıtın hazır ✓"
+        content.sound = .default
+        content.threadIdentifier = "lampoff"
+        let req = UNNotificationRequest(identifier: "lampoff-local", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        // Only our own in-app tip; server tips while the app is open stay hidden as before.
+        completionHandler(notification.request.identifier == "lampoff-local" ? [.banner, .sound] : [])
+    }
+}
+
 /// navigator.vibrate for the page (iPhone has none): short patterns tap, long ones buzz.
 final class HapticBridge: NSObject, WKScriptMessageHandler {
     static let shared = HapticBridge()
@@ -375,6 +414,7 @@ struct CapacitorApp: App {
                     BioAuth.shared.install()
                     IconSwitcher.shared.install()
                     HapticBridge.shared.install()
+                    NotifyBridge.shared.install()
                     FaceDownWatcher.shared.start()
                 }
                 if phase == .background {

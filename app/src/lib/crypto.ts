@@ -26,6 +26,7 @@ export interface DecryptedPayload {
   s: string; // sender deviceId
   n: string; // sender display alias
   o?: string; // sender person code: devices linked to the same person share it
+  nc?: 1; // call-offer that starts a new call (not a renegotiation inside a running one)
   p?: string; // platform tag
   b: string; // message body, SDP, or ICE JSON
   ts: number; // unix ms timestamp
@@ -434,13 +435,15 @@ export async function encryptPayload(
     encoded
   );
 
-  const hint = payload.t === 'msg' ? 'm' : payload.t === 'lamp' ? 'l' : payload.t === 'call-offer' && (!payload.part || payload.part === 1) ? 'c' : undefined;
+  const hint = payload.t === 'msg' ? 'm' : payload.t === 'lamp' ? 'l' : payload.t === 'call-offer' && payload.nc && (!payload.part || payload.part === 1) ? 'c' : undefined;
   return {
     v: 1,
     id: payload.id,
     iv: toBase64(iv),
     ct: toBase64(new Uint8Array(encryptedBuffer)),
     ...(hint ? { h: hint } : {}),
+    // New call: the server rings only the other person's iPhones (not the caller's own).
+    ...(hint === 'c' && payload.o ? { o: payload.o } : {}),
   };
 }
 
