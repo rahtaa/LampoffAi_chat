@@ -17,7 +17,8 @@ export function voiceSupported(): boolean {
 }
 
 function pickMime(): string {
-  const options = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/aac', 'audio/ogg;codecs=opus', 'audio/webm'];
+  // MP4 first: iPhones often cannot play WebM from memory, while every platform plays MP4.
+  const options = ['audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'];
   for (const m of options) {
     try {
       if (MediaRecorder.isTypeSupported(m)) return m;

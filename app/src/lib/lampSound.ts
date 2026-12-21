@@ -19,7 +19,7 @@ function getAudioContext(): AudioContext | null {
 export function unlockLampAudio(): void {
   try {
     const ctx = getAudioContext();
-    if (ctx && ctx.state === 'suspended') {
+    if (ctx && ctx.state !== 'running') {
       void ctx.resume();
     }
   } catch {
@@ -36,7 +36,7 @@ export function playLampOnEffect(): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       void ctx.resume();
     }
 
@@ -103,7 +103,7 @@ export function playTickTick(): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    if (ctx.state === 'suspended') void ctx.resume();
+    if (ctx.state !== 'running') void ctx.resume();
     const start = ctx.currentTime + 0.01;
     [0, 0.16].forEach((offset) => {
       const t = start + offset;

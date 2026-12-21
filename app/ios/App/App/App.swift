@@ -1,6 +1,7 @@
 import SwiftUI
 import Capacitor
 import CallKit
+import AudioToolbox
 import CoreLocation
 import CoreMotion
 import LocalAuthentication
@@ -229,6 +230,34 @@ final class BioAuth: NSObject, WKScriptMessageHandler {
 
 /// Home screen icon: the page asks for "default", "calc", "notes" or "weather".
 /// (iOS keeps the app name; it shows its own short notice when the icon changes.)
+/// navigator.vibrate for the page (iPhone has none): short patterns tap, long ones buzz.
+final class HapticBridge: NSObject, WKScriptMessageHandler {
+    static let shared = HapticBridge()
+    private var installed = false
+
+    func install(retries: Int = 10) {
+        guard !installed else { return }
+        guard let web = CapacitorView.current?.webView else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.install(retries: retries - 1) }
+            }
+            return
+        }
+        installed = true
+        web.configuration.userContentController.add(self, name: "lpHaptic")
+    }
+
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        let ms = (message.body as? NSNumber)?.intValue ?? 20
+        if ms >= 70 {
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        } else {
+            let gen = UIImpactFeedbackGenerator(style: ms >= 30 ? .medium : .light)
+            gen.impactOccurred()
+        }
+    }
+}
+
 final class IconSwitcher: NSObject, WKScriptMessageHandler {
     static let shared = IconSwitcher()
     private var installed = false
@@ -345,6 +374,7 @@ struct CapacitorApp: App {
                     LiveLocation.shared.install()
                     BioAuth.shared.install()
                     IconSwitcher.shared.install()
+                    HapticBridge.shared.install()
                     FaceDownWatcher.shared.start()
                 }
                 if phase == .background {

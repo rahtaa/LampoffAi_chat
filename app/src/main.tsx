@@ -12,8 +12,10 @@ import '@fontsource/jetbrains-mono/latin-400.css';
 import '@fontsource/jetbrains-mono/latin-500.css';
 import './index.css';
 import { setupNativeKeyboard } from './lib/nativeKeyboard';
+import { setupHaptics } from './lib/haptics';
 
 setupNativeKeyboard();
+setupHaptics();
 
 if (import.meta.env.VITE_NATIVE !== '1' && !(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()) {
   registerSW({ immediate: true });
