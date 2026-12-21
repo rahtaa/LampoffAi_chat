@@ -76,8 +76,19 @@ async function addRnnoise(c: AudioContext): Promise<AudioNode | null> {
 }
 
 /** Returns the track to send. Falls back to the raw track when Web Audio cannot run. */
+function isIOS(): boolean {
+  const ua = navigator.userAgent;
+  return /iPhone|iPad|iPod/.test(ua) || (ua.includes('Macintosh') && navigator.maxTouchPoints > 1);
+}
+
 export async function processMic(raw: MediaStreamTrack): Promise<MediaStreamTrack> {
   stopMicProcessing();
+  // iPhone: a Web Audio processed mic track goes out silent in the app's WebView (the other
+  // side heard nothing). Send the raw mic; iOS already cleans it (echo/noise, voice isolation).
+  if (isIOS()) {
+    (window as unknown as { lpMicChain?: string }).lpMicChain = 'raw-ios';
+    return raw;
+  }
   const settings = getMicSettings();
   try {
     const AC: typeof AudioContext | undefined =
