@@ -1191,6 +1191,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     const GIVE_UP_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
     const publishItem = async (item: SecretMessageItem) => {
+      // Melis: just opening the room must never notify the other phone. Messages that already
+      // reached the server once go again quietly; only a message that never left still notifies.
+      const quiet = Boolean(item.lastPublishedAt) || item.status !== 'failed';
       const chunks = splitMessageForTransport(item.body, 1400);
       for (let i = 0; i < chunks.length; i++) {
         const partId = chunks.length > 1 ? `${item.id}-p${i + 1}` : item.id;
@@ -1204,6 +1207,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           ts: item.timestamp,
           ...(item.ttl ? { ttl: item.ttl } : {}),
           ...(item.replyTo ? { rt: item.replyTo } : {}),
+          ...(quiet ? { q: 1 as const } : {}),
           ...(chunks.length > 1 ? { gid: item.id, part: i + 1, total: chunks.length } : {}),
         };
         const envelope = await encryptPayload(creds.aesKey, payload);
