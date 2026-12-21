@@ -50,7 +50,17 @@ export default function App() {
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', backToCover);
     window.addEventListener('lp-background', backToCover);
+    // iPhone: the page is frozen the moment the app leaves the screen, so the events above can
+    // be lost. A frozen page also stops its timers: a tick that comes far too late means the
+    // app was away, and the room closes on the way back.
+    let last = Date.now();
+    const beat = window.setInterval(() => {
+      const now = Date.now();
+      if (now - last > 4000) backToCover();
+      last = now;
+    }, 1000);
     return () => {
+      window.clearInterval(beat);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', backToCover);
       window.removeEventListener('lp-background', backToCover);

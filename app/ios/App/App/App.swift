@@ -303,6 +303,7 @@ final class FaceDownWatcher {
 struct CapacitorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+    @State private var wasAway = false
 
     init() {
         PhoneCallWatcher.shared.start()
@@ -329,6 +330,15 @@ struct CapacitorApp: App {
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
+                    if wasAway {
+                        // The page may have been frozen before it got 'lp-background': send it
+                        // again on the way back, so the app always returns to the AI screen.
+                        wasAway = false
+                        CapacitorView.current?.webView?.evaluateJavaScript(
+                            "window.dispatchEvent(new Event('lp-background'))",
+                            completionHandler: nil
+                        )
+                    }
                     PushBridge.inject()
                     if #available(iOS 17.2, *) { LampLive.endAll() }
                     ScreenCaptureWatcher.inject()
@@ -338,6 +348,7 @@ struct CapacitorApp: App {
                     FaceDownWatcher.shared.start()
                 }
                 if phase == .background {
+                    wasAway = true
                     FaceDownWatcher.shared.stop()
                     // The page switches back to the AI screen.
                     CapacitorView.current?.webView?.evaluateJavaScript(

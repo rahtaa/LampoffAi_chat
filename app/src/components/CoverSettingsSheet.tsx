@@ -106,7 +106,7 @@ export function CoverSettingsSheet({
           </button>
 
           <div className="border-t border-neutral-200 pt-3 text-xs text-neutral-400 dark:border-[#2E2E2E] dark:text-neutral-500">
-            Lampoff AI · sürüm 2.38 · Yanıtlar yapay zekâ ile üretilir.
+            Lampoff AI · sürüm 2.39 · Yanıtlar yapay zekâ ile üretilir.
           </div>
         </div>
       </div>
