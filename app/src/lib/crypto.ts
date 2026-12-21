@@ -25,6 +25,7 @@ export interface DecryptedPayload {
   t: PayloadType;
   s: string; // sender deviceId
   n: string; // sender display alias
+  o?: string; // sender person code: devices linked to the same person share it
   p?: string; // platform tag
   b: string; // message body, SDP, or ICE JSON
   ts: number; // unix ms timestamp

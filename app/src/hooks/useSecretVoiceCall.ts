@@ -1,3 +1,4 @@
+import { myPersonId } from '../lib/person';
 import { diag, describePath } from '../lib/callDiag';
 import { notifyCover, setNativeCallActive } from '../lib/native';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -109,6 +110,7 @@ export function useSecretVoiceCall({
   // the others stop ringing, and signals from them are ignored.
   const peerDeviceRef = useRef<string | null>(null);
   const dismissedCallsRef = useRef<Set<string>>(new Set());
+  const hangupRef2 = useRef<((notify?: boolean) => Promise<void>) | null>(null);
   const earlyIceRef = useRef<{ callId: string; list: RTCIceCandidateInit[] }>({ callId: '', list: [] });
   const outgoingIceBatchRef = useRef<RTCIceCandidateInit[]>([]);
   const iceFlushTimerRef = useRef<number | null>(null);
@@ -156,6 +158,7 @@ export function useSecretVoiceCall({
           id: partId,
           t: type,
           s: deviceId,
+          o: myPersonId(),
           n: alias,
           b: chunks[i],
           ts: now,
@@ -555,8 +558,21 @@ export function useSecretVoiceCall({
     },
     [cleanupMediaAndPeer, credentials, incomingOffer, sendEncryptedSignal]
   );
+  hangupRef2.current = hangup;
 
-  // Ringing never goes on forever: after 45 s this device stops ringing quietly (no reject is sent,
+  // Melis: an unanswered call ends by itself after 30 s on the caller's side too
+  // (all of the callee's devices then stop, and it shows as a missed call).
+  useEffect(() => {
+    if (callState !== 'calling') return;
+    const t = window.setTimeout(() => {
+      if (callStateRef.current !== 'calling') return;
+      diag('30 sn cevap yok, arama kapatıldı');
+      void hangupRef2.current?.(true);
+    }, 30000);
+    return () => window.clearTimeout(t);
+  }, [callState]);
+
+  // Ringing never goes on forever: after 30 s this device stops ringing quietly (no reject is sent,
   // so the call can still be answered on another device).
   useEffect(() => {
     if (callState !== 'ringing') return;
@@ -566,7 +582,7 @@ export function useSecretVoiceCall({
       if (ringingId) dismissedCallsRef.current.add(ringingId);
       setIncomingOffer(null);
       cleanupMediaAndPeer();
-    }, 45000);
+    }, 30000);
     return () => window.clearTimeout(t);
   }, [callState, cleanupMediaAndPeer]);
 
@@ -878,6 +894,8 @@ export function useSecretVoiceCall({
   const handleCallSignal = useCallback(
     async (payload: DecryptedPayload) => {
       if (payload.s === deviceId) return;
+      // A call started by one of my own linked devices (same person code) never rings here.
+      if (payload.o && payload.o === myPersonId()) return;
       // Ignore stale signaling older than 25 seconds
       if (Date.now() - payload.ts > 25000) return;
 
@@ -962,18 +980,26 @@ export function useSecretVoiceCall({
         // Candidates that overtook the (longer, multi-part) offer are kept, not lost.
         pendingIceRef.current = earlyIceRef.current.callId === callId ? earlyIceRef.current.list : [];
         earlyIceRef.current = { callId: '', list: [] };
-        setIncomingOffer({
+        const offer = {
           callId,
           peerAlias: payload.n || 'Arkadaş',
           sdp: payload.b,
           video: /\bm=video [1-9]/.test(payload.b),
-        });
-        setPeerAlias(payload.n || 'Arkadaş');
-        setCallState('ringing');
-        if (document.visibilityState !== 'visible') notifyCover('call');
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate([40, 80, 40]);
-        }
+        };
+        const ring = () => {
+          if (activeCallIdRef.current !== callId || dismissedCallsRef.current.has(callId)) return;
+          if (callStateRef.current !== 'idle') return;
+          setIncomingOffer(offer);
+          setPeerAlias(offer.peerAlias);
+          setCallState('ringing');
+          if (document.visibilityState !== 'visible') notifyCover('call');
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate([40, 80, 40]);
+          }
+        };
+        // WhatsApp-like: every device of the person rings at once; the first to answer wins
+        // (taken:<id>), the others stop.
+        ring();
         return;
       }
 

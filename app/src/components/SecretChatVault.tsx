@@ -120,6 +120,7 @@ import { encodeStickerMessage, parseStickerMessage, STICKERS } from '../lib/stic
 import { EntryLockSettings } from './EntryLockSettings';
 import { MicSettings } from './MicSettings';
 import { CallDiagPanel } from './CallDiagPanel';
+import { MyDevicesPanel } from './MyDevicesPanel';
 import { ZoomImage } from './ZoomImage';
 import { showPresenceEnabled } from '../lib/appLock';
 import { AppIconSettings } from './AppIconSettings';
@@ -3593,6 +3594,10 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
             <div className="border-t border-slate-800 pt-4">
               <MicSettings />
+            </div>
+
+            <div className="border-t border-slate-800 pt-4">
+              <MyDevicesPanel />
             </div>
 
             <div className="border-t border-slate-800 pt-4">
