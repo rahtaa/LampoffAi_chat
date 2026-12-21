@@ -415,15 +415,22 @@ export function useSecretVoiceCall({
       throw new Error('Bu cihazda mikrofon erişimi kullanılamıyor.');
     }
     const audio: MediaTrackConstraints = micConstraints();
-    if (wantVideo) {
-      facingRef.current = 'user';
-      try {
-        return await navigator.mediaDevices.getUserMedia({ audio, video: videoConstraints() });
-      } catch {
-        onError('Kamera açılamadı, görüşme sesli devam ediyor.');
+    // The first-time camera/microphone question takes the screen for a moment: stay in the room.
+    const w = window as unknown as { lpPickingUntil?: number };
+    w.lpPickingUntil = Date.now() + 60000;
+    try {
+      if (wantVideo) {
+        facingRef.current = 'user';
+        try {
+          return await navigator.mediaDevices.getUserMedia({ audio, video: videoConstraints() });
+        } catch {
+          onError('Kamera açılamadı, görüşme sesli devam ediyor.');
+        }
       }
+      return await navigator.mediaDevices.getUserMedia({ audio, video: false });
+    } finally {
+      w.lpPickingUntil = Date.now() + 1500;
     }
-    return navigator.mediaDevices.getUserMedia({ audio, video: false });
   };
 
   const startCall = useCallback(async (withVideo: boolean = false) => {

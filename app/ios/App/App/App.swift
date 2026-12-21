@@ -2,6 +2,7 @@ import SwiftUI
 import Capacitor
 import CallKit
 import AudioToolbox
+import AVFoundation
 import CoreLocation
 import CoreMotion
 import LocalAuthentication
@@ -231,6 +232,84 @@ final class BioAuth: NSObject, WKScriptMessageHandler {
 
 /// Home screen icon: the page asks for "default", "calc", "notes" or "weather".
 /// (iOS keeps the app name; it shows its own short notice when the icon changes.)
+/// Call audio output for the page: earpiece (ahize), loudspeaker, Bluetooth, headphones.
+/// WebKit runs the call's audio session; we only steer where it goes.
+final class AudioRouteBridge: NSObject, WKScriptMessageHandler {
+    static let shared = AudioRouteBridge()
+    private var installed = false
+
+    func install(retries: Int = 10) {
+        guard !installed else { return }
+        guard let web = CapacitorView.current?.webView else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.install(retries: retries - 1) }
+            }
+            return
+        }
+        installed = true
+        web.configuration.userContentController.add(self, name: "lpAudio")
+    }
+
+    private func routes() -> [[String: Any]] {
+        let s = AVAudioSession.sharedInstance()
+        let outs = s.currentRoute.outputs.map { $0.portType }
+        let speakerOn = outs.contains(.builtInSpeaker)
+        var list: [[String: Any]] = []
+        var external = false
+        for input in s.availableInputs ?? [] {
+            switch input.portType {
+            case .bluetoothHFP, .bluetoothLE:
+                external = true
+                let on = outs.contains(.bluetoothHFP) || outs.contains(.bluetoothLE) || outs.contains(.bluetoothA2DP)
+                list.append(["id": "bt:" + input.uid, "kind": "bluetooth", "label": input.portName, "active": on])
+            case .headsetMic:
+                external = true
+                list.append(["id": "wired", "kind": "wired", "label": input.portName, "active": outs.contains(.headphones)])
+            default:
+                break
+            }
+        }
+        list.insert(["id": "earpiece", "kind": "earpiece", "label": "", "active": outs.contains(.builtInReceiver) || (!speakerOn && !external && outs.isEmpty)], at: 0)
+        list.insert(["id": "speaker", "kind": "speaker", "label": "", "active": speakerOn], at: 1)
+        return list
+    }
+
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let obj = message.body as? [String: Any], let op = obj["op"] as? String else { return }
+        let s = AVAudioSession.sharedInstance()
+        if op == "set", let id = obj["id"] as? String {
+            do {
+                if s.category != .playAndRecord || !s.categoryOptions.contains(.allowBluetooth) {
+                    try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+                }
+                if id == "speaker" {
+                    try s.overrideOutputAudioPort(.speaker)
+                } else {
+                    try s.overrideOutputAudioPort(.none)
+                    let inputs = s.availableInputs ?? []
+                    if id.hasPrefix("bt:") {
+                        let uid = String(id.dropFirst(3))
+                        try s.setPreferredInput(inputs.first { $0.uid == uid })
+                    } else if id == "wired" {
+                        try s.setPreferredInput(inputs.first { $0.portType == .headsetMic })
+                    } else {
+                        try s.setPreferredInput(inputs.first { $0.portType == .builtInMic })
+                    }
+                }
+            } catch {
+                // keep the current route
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: routes()),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let escaped = json.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+        CapacitorView.current?.webView?.evaluateJavaScript(
+            "window.dispatchEvent(new CustomEvent('lp-audio-routes',{detail:'\(escaped)'}))",
+            completionHandler: nil
+        )
+    }
+}
+
 /// The page asks for one plain "Lampoff AI" tip (a call while the AI screen is shown). iPhone
 /// shows our own notifications in front only if we say so, hence the delegate.
 final class NotifyBridge: NSObject, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
@@ -415,7 +494,19 @@ struct CapacitorApp: App {
                     IconSwitcher.shared.install()
                     HapticBridge.shared.install()
                     NotifyBridge.shared.install()
+                    AudioRouteBridge.shared.install()
                     FaceDownWatcher.shared.start()
+                }
+                if phase == .inactive {
+                    // App switcher (swipe up and hold): the app only goes "inactive", never to the
+                    // background, if the person comes straight back. Like Android, return to the AI
+                    // screen right here (the page skips this while its own permission/Face ID
+                    // sheets are open).
+                    wasAway = true
+                    CapacitorView.current?.webView?.evaluateJavaScript(
+                        "window.dispatchEvent(new Event('lp-background'))",
+                        completionHandler: nil
+                    )
                 }
                 if phase == .background {
                     wasAway = true

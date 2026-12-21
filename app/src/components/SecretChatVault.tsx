@@ -121,6 +121,7 @@ import { EntryLockSettings } from './EntryLockSettings';
 import { MicSettings } from './MicSettings';
 import { CallDiagPanel } from './CallDiagPanel';
 import { MyDevicesPanel } from './MyDevicesPanel';
+import { AudioRouteButton } from './AudioRouteButton';
 import { ZoomImage } from './ZoomImage';
 import { showPresenceEnabled } from '../lib/appLock';
 import { AppIconSettings } from './AppIconSettings';
@@ -2481,6 +2482,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
                       </>
                     )}
                   </button>
+                  <AudioRouteButton audio={voiceCall.remoteAudioRef.current} />
                   {voiceCall.callState === 'connected' &&
                     !(voiceCall.localStream && voiceCall.localStream.getVideoTracks().length > 0) && (
                       <button
