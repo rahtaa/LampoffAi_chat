@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Smartphone } from 'lucide-react';
 import { formatPersonCode, linkToPerson, myPersonId, unlinkPerson } from '../lib/person';
+import { personChanged } from '../lib/native';
 
 /** Oda Ayarları > Cihazlarım: link my own devices (phone + computer) like WhatsApp linked devices. */
 export function MyDevicesPanel() {
@@ -22,12 +23,14 @@ export function MyDevicesPanel() {
       setNote('Kod 8 harf/rakam olmalı (ör. ABCD-EF23).');
       return;
     }
+    personChanged();
     setCode(myPersonId());
     setInput('');
     setNote('Bağlandı ✓ Bu cihaz artık o cihazla aynı kişi.');
   };
   const unlink = () => {
     setCode(unlinkPerson());
+    personChanged();
     setNote('Ayrıldı. Bu cihazın artık kendi kodu var.');
   };
   return (
@@ -37,7 +40,8 @@ export function MyDevicesPanel() {
       </div>
       <p className="text-slate-500">
         Kendi cihazlarını (ör. telefon + bilgisayar) aynı koda bağla. Sana gelen arama hepsinde çalar, birinde açınca
-        diğerleri susar. Sen aradığında kendi diğer cihazların çalmaz.
+        diğerleri susar. Sen arayınca ya da mesaj yazınca kendi diğer cihazlarına
+        bildirim gelmez.
       </p>
       <div className="flex items-center gap-2">
         <span className="text-slate-400">Bu cihazın kodu:</span>

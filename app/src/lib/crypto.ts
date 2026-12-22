@@ -53,6 +53,8 @@ export interface EncryptedEnvelope {
   /** Live-location update sealed with that share's own key (sent by the phone itself
    *  while the app is in the background); the value is the share id. */
   lk?: string;
+  /** Sender's person code next to an 'm' or 'c' hint, so their own linked devices stay quiet. */
+  o?: string;
 }
 
 export type ChannelMode = 'direct' | 'aes-qr' | 'ecdh' | 'manual';
@@ -443,8 +445,8 @@ export async function encryptPayload(
     iv: toBase64(iv),
     ct: toBase64(new Uint8Array(encryptedBuffer)),
     ...(hint ? { h: hint } : {}),
-    // New call: the server rings only the other person's iPhones (not the caller's own).
-    ...(hint === 'c' && payload.o ? { o: payload.o } : {}),
+    // Message or new call: only the other person's phones notify, not the sender's own.
+    ...((hint === 'm' || hint === 'c') && payload.o ? { o: payload.o } : {}),
   };
 }
 

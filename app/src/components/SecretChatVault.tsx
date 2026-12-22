@@ -126,6 +126,7 @@ import { ZoomImage } from './ZoomImage';
 import { showPresenceEnabled } from '../lib/appLock';
 import { AppIconSettings } from './AppIconSettings';
 import { formatDuration, startVoiceRecording, voiceFileName, voiceSupported, VoiceRecording } from '../lib/voice';
+import { myPersonId } from '../lib/person';
 
 export interface SecretChatVaultHandle {
   hangupCall: () => Promise<void>;
@@ -967,6 +968,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
       if (
         !isSelf &&
+        !(decrypted.o && decrypted.o === myPersonId()) && // written on another device of mine
         !isHistoricalSync &&
         !ackedIdsRef.current.has(`n:${resolvedId}`) &&
         Date.now() - (decrypted.ts || wire.serverTimeMs) < 120000 &&
@@ -1207,6 +1209,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           ts: item.timestamp,
           ...(item.ttl ? { ttl: item.ttl } : {}),
           ...(item.replyTo ? { rt: item.replyTo } : {}),
+          o: myPersonId(),
           ...(firstTime ? { nt: 1 as const } : {}),
           ...(chunks.length > 1 ? { gid: item.id, part: i + 1, total: chunks.length } : {}),
         };
@@ -2050,6 +2053,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           ts: now,
           ...(activeTtl ? { ttl: activeTtl } : {}),
           ...(rt ? { rt } : {}),
+          o: myPersonId(),
           // The one place a phone may ring: a message was just written (not a call record).
           ...(parseCallLog(body) ? {} : { nt: 1 as const }),
           ...(chunks.length > 1 ? { gid: groupId, part: i + 1, total: chunks.length } : {}),
@@ -2105,6 +2109,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           b: chunks[i],
           ts: now,
           ...(failedMsg.ttl ? { ttl: failedMsg.ttl } : {}),
+          o: myPersonId(),
           ...(failedMsg.lastPublishedAt || parseCallLog(failedMsg.body) ? {} : { nt: 1 as const }),
           ...(chunks.length > 1 ? { gid: failedMsg.id, part: i + 1, total: chunks.length } : {}),
         };

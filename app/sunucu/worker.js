@@ -55,6 +55,7 @@ export class Oda extends DurableObject {
     try { this.sql.exec('ALTER TABLE p ADD COLUMN o TEXT'); } catch { /* zaten var */ }
     // Android bildirim kayıtları (Firebase): cihaz kimliği -> FCM anahtarı
     this.sql.exec('CREATE TABLE IF NOT EXISTS f (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
+    try { this.sql.exec('ALTER TABLE f ADD COLUMN o TEXT'); } catch { /* zaten var */ }
     // Bildirimi verilmiş mesaj kimlikleri: bir mesaj, satırı silinip yeniden gönderilse bile
     // yalnızca bir kez bildirim çıkarır (eski uygulama sürümlerinin tekrarları dahil).
     this.sql.exec('CREATE TABLE IF NOT EXISTS n (mid TEXT PRIMARY KEY, t INTEGER NOT NULL)');
@@ -65,13 +66,13 @@ export class Oda extends DurableObject {
   // görünen bir "Lampoff AI" bildirimi gönderir. Gönderen cihaz (pid) atlanır.
   bildir(ipucu, gonderen, kisi = '') {
     if (!['m', 'l', 'c'].includes(ipucu)) return;
-    this.fcmBildir(ipucu, gonderen);
+    this.fcmBildir(ipucu, gonderen, kisi);
     if (!this.env.APNS_KEY) return;
     const simdi = Date.now();
     const kayitlar = this.sql.exec('SELECT pid, token, la, o FROM p').toArray();
     for (const k of kayitlar) {
       if (k.pid === gonderen) continue;
-      if (kisi && k.o === kisi) continue; // arayanın kendi diğer cihazı
+      if (kisi && k.o === kisi) continue; // gönderenin kendi diğer cihazı
       const anahtar = `${k.pid}:${ipucu}`;
       // mesajlarda en çok 30 saniyede bir bildirim (art arda yağmasın)
       if (ipucu === 'm' && simdi - (this.sonBildirim.get(anahtar) || 0) < 30000) continue;
@@ -83,10 +84,11 @@ export class Oda extends DurableObject {
   }
 
   // Android: içeriksiz bir "uyan" sinyali (yalnızca h: m/l/c). Gönderen cihaz atlanır.
-  fcmBildir(ipucu, gonderen) {
+  fcmBildir(ipucu, gonderen, kisi = '') {
     if (!this.env.FCM_SA) return;
-    for (const k of this.sql.exec('SELECT pid, token FROM f').toArray()) {
+    for (const k of this.sql.exec('SELECT pid, token, o FROM f').toArray()) {
       if (k.pid === gonderen) continue;
+      if (kisi && k.o === kisi) continue;
       const anahtar = `f:${k.pid}:${ipucu}`;
       if (ipucu === 'm' && Date.now() - (this.sonBildirim.get(anahtar) || 0) < 20000) continue;
       this.sonBildirim.set(anahtar, Date.now());
@@ -100,6 +102,7 @@ export class Oda extends DurableObject {
     let veri;
     try { veri = await req.json(); } catch { return json({ error: 'Geçersiz' }, 400); }
     const pid = String(veri?.pid || '');
+    const o = /^[A-Z2-9]{8}$/.test(String(veri?.o || '')) ? String(veri.o) : null;
     if (veri && 'fcm' in veri) {
       const fcm = String(veri.fcm || '');
       if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (fcm && !/^[A-Za-z0-9_:\-]{20,400}$/.test(fcm))) return json({ error: 'Geçersiz' }, 400);
@@ -107,14 +110,13 @@ export class Oda extends DurableObject {
         this.sql.exec('DELETE FROM f WHERE pid = ?', pid);
         return json({ ok: true });
       }
-      this.sql.exec('INSERT OR REPLACE INTO f (pid, token, t) VALUES (?, ?, ?)', pid, fcm, Date.now());
+      this.sql.exec('INSERT OR REPLACE INTO f (pid, token, t, o) VALUES (?, ?, ?, ?)', pid, fcm, Date.now(), o);
       this.sql.exec('DELETE FROM f WHERE token = ? AND pid != ?', fcm, pid);
       this.sql.exec('DELETE FROM f WHERE pid NOT IN (SELECT pid FROM f ORDER BY t DESC LIMIT 10)');
       return json({ ok: true, fcm: Boolean(this.env.FCM_SA) });
     }
     const token = String(veri?.token || '');
     const la = String(veri?.la || '');
-    const o = /^[A-Z2-9]{8}$/.test(String(veri?.o || '')) ? String(veri.o) : null;
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid) || (token && !/^[0-9a-fA-F]{32,200}$/.test(token)) || (la && !/^[0-9a-fA-F]{32,200}$/.test(la))) {
       return json({ error: 'Geçersiz' }, 400);
     }

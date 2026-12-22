@@ -9,6 +9,7 @@ interface LampoffNativeBridge {
   callActive?: (on: boolean) => void;
   watch?: (relayUrl: string, topic: string, seenMs: number) => void;
   pushId?: (pid: string) => void;
+  person?: (code: string) => void;
   liveLoc?: (json: string) => void;
 }
 
@@ -80,10 +81,21 @@ export function nativeWatch(relayUrl: string, topic: string, seenMs: number): vo
     // Android with Firebase: the shell registers this id with its push token, so the
     // server can skip this phone when it sends something itself.
     b?.pushId?.(pushPid());
+    b?.person?.(myPersonId());
     b?.watch?.(relayUrl, topic, seenMs);
   } catch {
     // ignore
   }
+}
+
+/** The person code changed (Cihazlarım): the shell and the server must know it right away. */
+export function personChanged(): void {
+  try {
+    bridge()?.person?.(myPersonId());
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(new Event('lp-pushtoken')); // iPhone: registers again with the new code
 }
 
 // --- iPhone: Apple push token from the app shell, registered per channel on our server ---
