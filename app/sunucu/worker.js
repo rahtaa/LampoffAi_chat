@@ -55,6 +55,9 @@ export class Oda extends DurableObject {
     try { this.sql.exec('ALTER TABLE p ADD COLUMN o TEXT'); } catch { /* zaten var */ }
     // Android bildirim kayıtları (Firebase): cihaz kimliği -> FCM anahtarı
     this.sql.exec('CREATE TABLE IF NOT EXISTS f (pid TEXT PRIMARY KEY, token TEXT NOT NULL, t INTEGER NOT NULL)');
+    // Bildirimi verilmiş mesaj kimlikleri: bir mesaj, satırı silinip yeniden gönderilse bile
+    // yalnızca bir kez bildirim çıkarır (eski uygulama sürümlerinin tekrarları dahil).
+    this.sql.exec('CREATE TABLE IF NOT EXISTS n (mid TEXT PRIMARY KEY, t INTEGER NOT NULL)');
     this.sonBildirim = new Map();
   }
 
@@ -145,6 +148,16 @@ export class Oda extends DurableObject {
     const onceki = this.sql.exec('SELECT seq, t FROM m WHERE zid = ?', zid).toArray()[0];
     if (onceki) return { id: String(onceki.seq), time: onceki.t, message: body };
     const t = Date.now();
+    if (zarf.h === 'm') {
+      const mid = String(zid).replace(/-p\d+$/, ''); // parçalı mesajın bütün parçaları tek mesajdır
+      if (this.sql.exec('SELECT 1 AS v FROM n WHERE mid = ?', mid).toArray().length) {
+        delete zarf.h; // Android de satırdaki h'ye bakar: ipucu satırdan da çıkar
+        body = JSON.stringify(zarf);
+      } else {
+        this.sql.exec('INSERT INTO n (mid, t) VALUES (?, ?)', mid, t);
+        this.sql.exec('DELETE FROM n WHERE t < ?', t - 30 * 24 * 3600 * 1000);
+      }
+    }
     this.sql.exec('INSERT INTO m (zid, t, body) VALUES (?, ?, ?)', zid, t, body);
     const seq = this.sql.exec('SELECT last_insert_rowid() AS s').one().s;
     this.sql.exec('DELETE FROM m WHERE t < ?', t - this.saklamaMs());

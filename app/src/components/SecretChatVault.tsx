@@ -1191,9 +1191,9 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     const GIVE_UP_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
     const publishItem = async (item: SecretMessageItem) => {
-      // Melis: just opening the room must never notify the other phone. Messages that already
-      // reached the server once go again quietly; only a message that never left still notifies.
-      const quiet = Boolean(item.lastPublishedAt) || item.status !== 'failed';
+      // Only a written message that never reached the server may still notify; anything that
+      // was sent before goes again without a sound.
+      const firstTime = (item.status === 'failed' || item.status === 'sending') && !item.lastPublishedAt && !parseCallLog(item.body);
       const chunks = splitMessageForTransport(item.body, 1400);
       for (let i = 0; i < chunks.length; i++) {
         const partId = chunks.length > 1 ? `${item.id}-p${i + 1}` : item.id;
@@ -1207,7 +1207,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           ts: item.timestamp,
           ...(item.ttl ? { ttl: item.ttl } : {}),
           ...(item.replyTo ? { rt: item.replyTo } : {}),
-          ...(quiet ? { q: 1 as const } : {}),
+          ...(firstTime ? { nt: 1 as const } : {}),
           ...(chunks.length > 1 ? { gid: item.id, part: i + 1, total: chunks.length } : {}),
         };
         const envelope = await encryptPayload(creds.aesKey, payload);
@@ -1220,7 +1220,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
       const now = Date.now();
       const due = messagesRef.current
         .filter((m) => {
-          if (!m.isOwn || m.deleted || m.kind === 'pulse' || m.status === 'delivered') return false;
+          // The other side has it ("seen" means delivered too): never send it again.
+          if (!m.isOwn || m.deleted || m.kind === 'pulse' || m.status === 'delivered' || m.status === 'seen') return false;
           if (m.expiresAt && now >= m.expiresAt) return false;
           if (m.ttl) return m.status === 'failed';
           if (now - m.timestamp > GIVE_UP_AFTER_MS) return false;
@@ -1239,7 +1240,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             await publishItem(item);
             setMessages((prev) => {
               const next = prev.map((m) =>
-                m.id === item.id && m.status !== 'delivered'
+                m.id === item.id && m.status !== 'delivered' && m.status !== 'seen'
                   ? { ...m, status: 'sent' as const, lastPublishedAt: Date.now() }
                   : m
               );
@@ -1250,7 +1251,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
             const reason = err instanceof Error ? err.message : String(err);
             setMessages((prev) => {
               const next = prev.map((m) =>
-                m.id === item.id && m.status !== 'delivered' && m.status !== 'sent'
+                m.id === item.id && m.status !== 'delivered' && m.status !== 'sent' && m.status !== 'seen'
                   ? { ...m, status: 'failed' as const, lastError: reason }
                   : m
               );
@@ -2049,6 +2050,8 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           ts: now,
           ...(activeTtl ? { ttl: activeTtl } : {}),
           ...(rt ? { rt } : {}),
+          // The one place a phone may ring: a message was just written (not a call record).
+          ...(parseCallLog(body) ? {} : { nt: 1 as const }),
           ...(chunks.length > 1 ? { gid: groupId, part: i + 1, total: chunks.length } : {}),
         };
         const envelope = await encryptPayload(credentials.aesKey, payload);
@@ -2057,7 +2060,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
 
       setMessages((prev) => {
         const next = prev.map((m) =>
-          m.id === groupId && m.status !== 'delivered'
+          m.id === groupId && m.status !== 'delivered' && m.status !== 'seen'
             ? { ...m, status: 'sent' as const, lastPublishedAt: Date.now() }
             : m
         );
@@ -2102,6 +2105,7 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
           b: chunks[i],
           ts: now,
           ...(failedMsg.ttl ? { ttl: failedMsg.ttl } : {}),
+          ...(failedMsg.lastPublishedAt || parseCallLog(failedMsg.body) ? {} : { nt: 1 as const }),
           ...(chunks.length > 1 ? { gid: failedMsg.id, part: i + 1, total: chunks.length } : {}),
         };
         const envelope = await encryptPayload(credentials.aesKey, payload);

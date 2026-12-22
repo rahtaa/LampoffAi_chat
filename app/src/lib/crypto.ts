@@ -27,7 +27,7 @@ export interface DecryptedPayload {
   n: string; // sender display alias
   o?: string; // sender person code: devices linked to the same person share it
   nc?: 1; // call-offer that starts a new call (not a renegotiation inside a running one)
-  q?: 1; // quiet: a message sent again (outbox retry), so no phone notification for it
+  nt?: 1; // notify: a person just wrote this message. Without it nothing may ring the other phone.
   p?: string; // platform tag
   b: string; // message body, SDP, or ICE JSON
   ts: number; // unix ms timestamp
@@ -436,7 +436,7 @@ export async function encryptPayload(
     encoded
   );
 
-  const hint = payload.q ? undefined : payload.t === 'msg' ? 'm' : payload.t === 'lamp' ? 'l' : payload.t === 'call-offer' && payload.nc && (!payload.part || payload.part === 1) ? 'c' : undefined;
+  const hint = payload.t === 'msg' ? (payload.nt && (!payload.part || payload.part === 1) ? 'm' : undefined) : payload.t === 'lamp' ? 'l' : payload.t === 'call-offer' && payload.nc && (!payload.part || payload.part === 1) ? 'c' : undefined;
   return {
     v: 1,
     id: payload.id,
