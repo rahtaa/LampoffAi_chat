@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Uygulama kilidini açmak için Face ID kullanılır.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
@@ -22,10 +24,17 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>location</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>QR kod taramak için kamera kullanılır.</string>
+	<string>QR kod taramak ve görüntülü görüşme için kamera kullanılır.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Konumunu sohbette paylaşmak için kullanılır (sadece sen paylaştığında).</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Sesli arama için mikrofon kullanılır.</string>
+	<string>Sesli ve görüntülü görüşme için mikrofon kullanılır.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -51,6 +60,8 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<true/>
+	<key>NSSupportsLiveActivities</key>
 	<true/>
 </dict>
 </plist>

@@ -10,13 +10,14 @@ import {
   RefreshCw,
   ScanLine,
   ShieldCheck,
-  Zap,
+
 } from 'lucide-react';
 import {
   ChannelConfig,
   SessionCredentials,
   StoredEcdhKeyPair,
   buildAesQrString,
+  MIN_PASSPHRASE_LENGTH,
   createRandomAesChannelConfig,
   generateEcdhKeyPair,
   parseScannedQrPayload,
@@ -93,8 +94,8 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
       width: 240,
       margin: 2,
       color: {
-        dark: '#22D3EE',
-        light: '#050811',
+        dark: '#CBD5E1',
+        light: '#111318',
       },
     })
       .then((url) => {
@@ -148,7 +149,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
     if (parsed.kind === 'ecdh-peer') {
       onSelectChannel({
         mode: 'ecdh',
-        label: 'P2P ECDH Kanalı',
+        label: 'Eşleşildi',
         peerEcdhCode: parsed.peerCode,
       });
       setSubMode('ecdh');
@@ -167,11 +168,14 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
         mode: 'manual',
         label: `Kanal ${parsed.topicId}`,
         topicId: parsed.topicId,
-        passphrase: manualPass || parsed.topicId,
+        passphrase: manualPass,
       });
       setFeedback({
-        type: 'ok',
-        text: `Kanal (${parsed.topicId}) bağlandı.`,
+        type: manualPass.trim().length >= MIN_PASSPHRASE_LENGTH ? 'ok' : 'err',
+        text:
+          manualPass.trim().length >= MIN_PASSPHRASE_LENGTH
+            ? `Kanal (${parsed.topicId}) bağlandı.`
+            : `Kanal adı alındı. Bağlanmak için en az ${MIN_PASSPHRASE_LENGTH} karakterlik ortak parolayı da girin.`,
       });
       setPasteInput('');
     }
@@ -217,11 +221,19 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
       setFeedback({ type: 'err', text: 'Kanal adı en az 4 karakter olmalıdır.' });
       return;
     }
+    const pass = manualPass.trim();
+    if (pass.length < MIN_PASSPHRASE_LENGTH || pass === cleanTopic) {
+      setFeedback({
+        type: 'err',
+        text: `Ortak parola zorunlu: en az ${MIN_PASSPHRASE_LENGTH} karakter ve kanal adından farklı olmalı.`,
+      });
+      return;
+    }
     onSelectChannel({
       mode: 'manual',
       label: `Kanal ${cleanTopic}`,
       topicId: cleanTopic,
-      passphrase: manualPass.trim() || cleanTopic,
+      passphrase: pass,
     });
     setFeedback({ type: 'ok', text: `${cleanTopic} kanalına bağlanıldı.` });
   };
@@ -229,12 +241,12 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
   return (
     <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6 sm:px-6">
       {/* Active Channel Summary + Universal Scanner CTA */}
-      <div className="rounded-xl border border-cyan-500/25 bg-[#0A0F1D]/95 p-4 shadow-[0_0_24px_-12px_rgba(34,211,238,0.4)]">
+      <div className="rounded-xl border border-slate-800 bg-[#171A21] p-4">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-cyan-400">
+            <div className="flex items-center gap-2 text-xs text-slate-400">
               <Radio className="h-3.5 w-3.5 shrink-0" />
-              <span className="font-medium">Aktif Şifreli Hat</span>
+              <span className="font-medium">Bağlantı</span>
             </div>
             <div className="mt-1 truncate font-display text-base font-semibold text-slate-100">
               {activeCredentials ? activeCredentials.label : activeChannel.label}
@@ -247,7 +259,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                 <span aria-hidden="true">·</span>
                 <span>
                   Parmak İzi:{' '}
-                  <span className="text-cyan-300 tabular-nums">{activeCredentials.fingerprint}</span>
+                  <span className="text-slate-300 tabular-nums">{activeCredentials.fingerprint}</span>
                 </span>
               </div>
             )}
@@ -257,7 +269,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
             <button
               type="button"
               onClick={() => setScannerOpen(true)}
-              className="flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl bg-cyan-400 px-4 text-xs font-semibold text-slate-950 shadow-[0_0_18px_-3px_rgba(34,211,238,0.6)] transition-all hover:bg-cyan-300"
+              className="flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl bg-slate-200 px-4 text-xs font-semibold text-slate-900 transition-colors hover:bg-white"
             >
               <ScanLine className="h-4 w-4" />
               <span>QR Kod Tara</span>
@@ -265,41 +277,21 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
             <button
               type="button"
               onClick={onOpenChat}
-              className="flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-cyan-500/30 bg-[#050811] px-3.5 text-xs font-medium text-cyan-200 hover:border-cyan-400/60"
+              className="flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700/70 bg-[#111318] px-3.5 text-xs font-medium text-slate-200 hover:border-slate-600"
             >
               <span>Sohbete Dön</span>
             </button>
           </div>
         </div>
 
-        {/* Quick Mode Switch: Instant Zero-Code vs Custom */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-cyan-500/15 pt-3 text-xs">
-          <span className="text-slate-400">
-            Kodsuz varsayılan ortak kanala dönmek için:
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              onSelectChannel({ mode: 'direct', label: 'Otomatik Ortak Kanal' });
-              setFeedback({ type: 'ok', text: 'Kodsuz otomatik ortak kanala geçildi.' });
-            }}
-            disabled={activeChannel.mode === 'direct'}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-cyan-500/25 bg-[#050811] px-3 text-xs font-medium text-cyan-300 hover:border-cyan-400/50 disabled:opacity-45"
-          >
-            <Zap className="h-3.5 w-3.5" />
-            <span>
-              {activeChannel.mode === 'direct' ? 'Şu An Otomatik Kanalda' : 'Otomatik Kanala Geç'}
-            </span>
-          </button>
-        </div>
       </div>
 
       {feedback && (
         <div
           className={`rounded-xl border px-4 py-3 text-xs ${
             feedback.type === 'ok'
-              ? 'border-cyan-500/35 bg-cyan-950/35 text-cyan-200'
-              : 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+              ? 'border-emerald-500/25 bg-emerald-950/25 text-emerald-200'
+              : 'border-rose-500/30 bg-rose-950/25 text-rose-200'
           }`}
         >
           {feedback.text}
@@ -307,57 +299,57 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
       )}
 
       {/* Segmented Protocol Selector */}
-      <div className="grid grid-cols-3 gap-1 rounded-xl border border-cyan-500/20 bg-[#0A0F1D] p-1">
+      <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-[#171A21] p-1">
         <button
           type="button"
           onClick={() => setSubMode('ecdh')}
           className={`min-h-[40px] rounded-lg px-2 text-xs font-medium transition-colors ${
             subMode === 'ecdh'
-              ? 'bg-cyan-500/15 text-cyan-200'
+              ? 'bg-slate-700/60 text-slate-100'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          P2P ECDH (P-256)
+          Eşleş
         </button>
         <button
           type="button"
           onClick={() => setSubMode('aes')}
           className={`min-h-[40px] rounded-lg px-2 text-xs font-medium transition-colors ${
             subMode === 'aes'
-              ? 'bg-cyan-500/15 text-cyan-200'
+              ? 'bg-slate-700/60 text-slate-100'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          AES-GCM QR
+          Ortak QR
         </button>
         <button
           type="button"
           onClick={() => setSubMode('manual')}
           className={`min-h-[40px] rounded-lg px-2 text-xs font-medium transition-colors ${
             subMode === 'manual'
-              ? 'bg-cyan-500/15 text-cyan-200'
+              ? 'bg-slate-700/60 text-slate-100'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          Elle Kanal
+          Parola ile
         </button>
       </div>
 
       {/* Mode 1: P2P ECDH Key Exchange */}
       {subMode === 'ecdh' && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="flex flex-col items-center justify-between rounded-xl border border-cyan-500/25 bg-[#0A0F1D]/90 p-5 text-center">
+          <div className="flex flex-col items-center justify-between rounded-xl border border-slate-800 bg-[#171A21] p-5 text-center">
             <div className="w-full">
               <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300">
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>Senin ECDH Açık Anahtarın</span>
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200">
+                  <ShieldCheck className="h-4 w-4 text-slate-400" />
+                  <span>Senin eşleşme kodun</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleRegenerateEcdh()}
                   title="Yeni ECDH anahtar çifti üret"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-cyan-500/10 hover:text-cyan-300"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                 </button>
@@ -369,7 +361,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
             </div>
 
             {qrImageUrl ? (
-              <div className="my-4 rounded-xl border border-cyan-400/35 bg-[#050811] p-3 shadow-[0_0_24px_-8px_rgba(34,211,238,0.45)]">
+              <div className="my-4 rounded-xl border border-slate-700/70 bg-[#111318] p-3">
                 <img
                   src={qrImageUrl}
                   alt="ECDH Açık Anahtar QR"
@@ -378,20 +370,20 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                 />
               </div>
             ) : (
-              <div className="my-4 flex h-48 w-48 items-center justify-center rounded-xl border border-cyan-500/20 bg-[#050811] text-xs text-slate-500">
+              <div className="my-4 flex h-48 w-48 items-center justify-center rounded-xl border border-slate-800 bg-[#111318] text-xs text-slate-500">
                 QR hazırlanıyor...
               </div>
             )}
 
             {ownEcdh && (
-              <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-cyan-500/15 bg-[#050811] px-3 py-2">
+              <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#111318] px-3 py-2">
                 <span className="truncate font-mono text-[11px] text-slate-300">
-                  Kimlik: <span className="text-cyan-300">{ownEcdh.shortId}</span>
+                  Kimlik: <span className="text-slate-100">{ownEcdh.shortId}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => void copyText('ecdh-pub', ownEcdh.publicCode)}
-                  className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-cyan-300 hover:bg-cyan-500/10"
+                  className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-slate-300 hover:bg-slate-800"
                 >
                   {copiedKey === 'ecdh-pub' ? (
                     <>
@@ -409,28 +401,28 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
             )}
           </div>
 
-          <div className="flex flex-col justify-between rounded-xl border border-fuchsia-500/25 bg-[#0A0F1D]/90 p-5">
+          <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#171A21] p-5">
             <div>
               <h3 className="font-display text-sm font-semibold text-slate-100">
                 Karşı Tarafın Anahtarını Bağla
               </h3>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
                 Arkadaşınızın ekranındaki ECDH QR kodunu kamerayla tarayın veya kopyalanan{' '}
-                <span className="font-mono text-fuchsia-300">LAMPOFF:ECDH:v1:...</span> dizgesini
+                <span className="font-mono text-slate-200">LAMPOFF:ECDH:v1:...</span> dizgesini
                 aşağıya yapıştırın.
               </p>
 
               <button
                 type="button"
                 onClick={() => setScannerOpen(true)}
-                className="mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-fuchsia-400/40 bg-fuchsia-500/15 px-4 text-xs font-semibold text-fuchsia-200 transition-colors hover:bg-fuchsia-500/25"
+                className="mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-[#1F242E] px-4 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#262B37]"
               >
-                <ScanLine className="h-4 w-4 text-fuchsia-300" />
+                <ScanLine className="h-4 w-4 text-slate-300" />
                 <span>Karşı Tarafın QR&apos;ını Tara</span>
               </button>
             </div>
 
-            <div className="mt-5 space-y-2 border-t border-fuchsia-500/15 pt-4">
+            <div className="mt-5 space-y-2 border-t border-slate-800 pt-4">
               <label htmlFor="paste-ecdh" className="block text-[11px] text-slate-400">
                 Veya bağlantı dizgesini yapıştırın
               </label>
@@ -441,13 +433,13 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                   value={pasteInput}
                   onChange={(e) => setPasteInput(e.target.value)}
                   placeholder="LAMPOFF:ECDH:v1:..."
-                  className="min-h-[44px] flex-1 rounded-xl border border-cyan-500/25 bg-[#050811] px-3 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                  className="min-h-[44px] flex-1 rounded-xl border border-slate-700/70 bg-[#111318] px-3 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => applyScannedOrPastedPayload(pasteInput)}
                   disabled={!pasteInput.trim()}
-                  className="min-h-[44px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-950 hover:bg-white disabled:opacity-40"
+                  className="min-h-[44px] rounded-xl bg-slate-200 px-4 text-xs font-semibold text-slate-900 hover:bg-white disabled:opacity-40"
                 >
                   Bağlan
                 </button>
@@ -460,11 +452,11 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
       {/* Mode 2: AES-256-GCM Direct Channel QR */}
       {subMode === 'aes' && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="flex flex-col items-center justify-between rounded-xl border border-cyan-500/25 bg-[#0A0F1D]/90 p-5 text-center">
+          <div className="flex flex-col items-center justify-between rounded-xl border border-slate-800 bg-[#171A21] p-5 text-center">
             <div className="w-full text-left">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300">
-                  <QrCode className="h-4 w-4" />
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200">
+                  <QrCode className="h-4 w-4 text-slate-400" />
                   <span>Tek Seferlik AES-256-GCM Kanal QR</span>
                 </span>
               </div>
@@ -475,7 +467,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
             </div>
 
             {qrImageUrl ? (
-              <div className="my-4 rounded-xl border border-cyan-400/35 bg-[#050811] p-3 shadow-[0_0_24px_-8px_rgba(34,211,238,0.45)]">
+              <div className="my-4 rounded-xl border border-slate-700/70 bg-[#111318] p-3">
                 <img
                   src={qrImageUrl}
                   alt="AES Kanal QR"
@@ -484,8 +476,8 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                 />
               </div>
             ) : (
-              <div className="my-4 flex h-48 w-48 flex-col items-center justify-center rounded-xl border border-dashed border-cyan-500/25 bg-[#050811] px-4 text-xs text-slate-500">
-                <KeyRound className="mb-2 h-6 w-6 text-cyan-500/50" />
+              <div className="my-4 flex h-48 w-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/70 bg-[#111318] px-4 text-xs text-slate-500">
+                <KeyRound className="mb-2 h-6 w-6 text-slate-500" />
                 <span>Henüz özel AES-GCM kanalı üretilmedi</span>
               </div>
             )}
@@ -494,7 +486,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
               <button
                 type="button"
                 onClick={() => void handleGenerateAesChannel()}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-3 text-xs font-semibold text-slate-950 hover:bg-cyan-300"
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-200 px-3 text-xs font-semibold text-slate-900 hover:bg-white"
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 <span>Yeni AES Kanalı Üret</span>
@@ -503,7 +495,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                 <button
                   type="button"
                   onClick={() => void copyText('aes-pack', displayedQrString)}
-                  className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-cyan-500/30 bg-[#050811] px-3 text-xs text-cyan-200 hover:bg-cyan-500/10"
+                  className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-700/70 bg-[#111318] px-3 text-xs text-slate-200 hover:bg-slate-800"
                 >
                   {copiedKey === 'aes-pack' ? (
                     <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -515,7 +507,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-xl border border-cyan-500/25 bg-[#0A0F1D]/90 p-5">
+          <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#171A21] p-5">
             <div>
               <h3 className="font-display text-sm font-semibold text-slate-100">
                 AES Kanal QR&apos;ını Tara veya Yapıştır
@@ -526,14 +518,14 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
               <button
                 type="button"
                 onClick={() => setScannerOpen(true)}
-                className="mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-4 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25"
+                className="mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-[#1F242E] px-4 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#262B37]"
               >
-                <ScanLine className="h-4 w-4 text-cyan-300" />
+                <ScanLine className="h-4 w-4 text-slate-300" />
                 <span>Kamera / Görsel ile Tara</span>
               </button>
             </div>
 
-            <div className="mt-5 space-y-2 border-t border-cyan-500/15 pt-4">
+            <div className="mt-5 space-y-2 border-t border-slate-800 pt-4">
               <label htmlFor="paste-aes" className="block text-[11px] text-slate-400">
                 Veya AES kanal dizgesini yapıştırın
               </label>
@@ -544,13 +536,13 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                   value={pasteInput}
                   onChange={(e) => setPasteInput(e.target.value)}
                   placeholder="LAMPOFF:AES:v1:..."
-                  className="min-h-[44px] flex-1 rounded-xl border border-cyan-500/25 bg-[#050811] px-3 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                  className="min-h-[44px] flex-1 rounded-xl border border-slate-700/70 bg-[#111318] px-3 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => applyScannedOrPastedPayload(pasteInput)}
                   disabled={!pasteInput.trim()}
-                  className="min-h-[44px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-950 hover:bg-white disabled:opacity-40"
+                  className="min-h-[44px] rounded-xl bg-slate-200 px-4 text-xs font-semibold text-slate-900 hover:bg-white disabled:opacity-40"
                 >
                   Katıl
                 </button>
@@ -564,17 +556,17 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
       {subMode === 'manual' && (
         <form
           onSubmit={handleManualConnect}
-          className="space-y-4 rounded-xl border border-cyan-500/25 bg-[#0A0F1D]/90 p-5"
+          className="space-y-4 rounded-xl border border-slate-800 bg-[#171A21] p-5"
         >
           <div className="flex items-center gap-2">
-            <Link2 className="h-4 w-4 text-cyan-400" />
+            <Link2 className="h-4 w-4 text-slate-300" />
             <h3 className="font-display text-sm font-semibold text-slate-100">
               Özel Kanala Bağlan
             </h3>
           </div>
           <p className="text-xs leading-relaxed text-slate-400">
-            Kendi belirlediğiniz bir <span className="font-mono text-cyan-300">kanal</span> konu
-            adını ve isteğe bağlı AES-256-GCM şifreleme parolasını girerek bağlanın.
+            Kendi belirlediğiniz bir kanal adını ve ikinizin de bildiği uzun bir ortak parolayı
+            girerek bağlanın.
           </p>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -588,12 +580,12 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                 value={manualTopic}
                 onChange={(e) => setManualTopic(e.target.value)}
                 placeholder="örn: gece-kanali-842"
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-cyan-500/25 bg-[#050811] px-3.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-700/70 bg-[#111318] px-3.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"
               />
             </div>
             <div>
               <label htmlFor="manual-pass" className="block text-xs font-medium text-slate-300">
-                AES-GCM Parolası (İsteğe bağlı)
+                Ortak Parola (zorunlu, en az 12 karakter)
               </label>
               <input
                 id="manual-pass"
@@ -601,7 +593,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
                 value={manualPass}
                 onChange={(e) => setManualPass(e.target.value)}
                 placeholder="Ortak şifreleme parolası"
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-cyan-500/25 bg-[#050811] px-3.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-700/70 bg-[#111318] px-3.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"
               />
             </div>
           </div>
@@ -609,7 +601,7 @@ export const ChannelConnectTab: React.FC<ChannelConnectTabProps> = ({
           <div className="flex justify-end">
             <button
               type="submit"
-              className="min-h-[44px] rounded-xl bg-cyan-400 px-5 text-xs font-semibold text-slate-950 hover:bg-cyan-300"
+              className="min-h-[44px] rounded-xl bg-slate-200 px-5 text-xs font-semibold text-slate-900 hover:bg-white"
             >
               Kanala Bağlan
             </button>
