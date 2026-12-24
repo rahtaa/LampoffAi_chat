@@ -124,3 +124,61 @@ export function playTickTick(): void {
     // Best-effort audio effect
   }
 }
+
+/**
+ * "Dııııt … dııııt" for the caller while the other side has not answered: 450 Hz, 2 s on and
+ * 4 s off, like Turkish phone networks. Returns the function that stops it at once.
+ *
+ * It has its own audio context, made after the microphone opened: on iPhone a context from
+ * before that can stay interrupted or keep the old sample rate. If the new one is not allowed
+ * to start, the shared context (unlocked by the user's taps) plays the tone.
+ */
+export function startRingback(): () => void {
+  const shared = getAudioContext();
+  const Ctor = shared ? (shared.constructor as typeof AudioContext) : null;
+  let own: AudioContext | null = null;
+  try {
+    own = Ctor ? new Ctor() : null;
+    void own?.resume().catch(() => undefined);
+  } catch {
+    own = null;
+  }
+  let stopTone: (() => void) | null = null;
+
+  const beep = () => {
+    try {
+      if (own && own.state !== 'running') void own.resume().catch(() => undefined);
+      const ctx = own?.state === 'running' ? own : shared;
+      if (!ctx) return;
+      if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+      const t = ctx.currentTime + 0.02;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.frequency.setValueAtTime(450, t);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.03);
+      g.gain.setValueAtTime(0.12, t + 1.95);
+      g.gain.linearRampToValueAtTime(0, t + 2);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 2.05);
+      stopTone = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+    } catch {
+      // Best-effort audio effect
+    }
+  };
+
+  // A short moment for the new context to start before choosing which one plays.
+  const first = window.setTimeout(beep, 300);
+  const timer = window.setInterval(beep, 6000);
+  return () => {
+    window.clearTimeout(first);
+    window.clearInterval(timer);
+    stopTone?.();
+    void own?.close().catch(() => undefined);
+  };
+}

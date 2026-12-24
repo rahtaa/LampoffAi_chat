@@ -108,7 +108,7 @@ import { ChannelConnectTab } from './ChannelConnectTab';
 import { PlatformGuideTab } from './PlatformGuideTab';
 import { CurtainReason, PrivacyCurtainOverlay } from './PrivacyCurtainOverlay';
 import { useSecretVoiceCall } from '../hooks/useSecretVoiceCall';
-import { playLampOnEffect, playTickTick, unlockLampAudio } from '../lib/lampSound';
+import { playLampOnEffect, playTickTick, startRingback, unlockLampAudio } from '../lib/lampSound';
 import { nativeLiveLoc, notifyCover } from '../lib/native';
 import { RELAY_URL } from '../lib/config';
 import { describeCallLog, encodeCallLog, parseCallLog } from '../lib/callLog';
@@ -314,6 +314,14 @@ export const SecretChatVault = React.forwardRef<SecretChatVaultHandle, SecretCha
     const timer = window.setInterval(playTickTick, 3500);
     return () => window.clearInterval(timer);
   }, [ringing, isVisible]);
+
+  // The caller hears "dııııt" until the other side answers. It starts once the microphone is
+  // open (iPhone cuts sounds that began before that) and, like ringing, never on the AI screen.
+  const waitingForAnswer = voiceCall.callState === 'calling' && Boolean(voiceCall.localStream);
+  useEffect(() => {
+    if (!waitingForAnswer || !isVisible) return;
+    return startRingback();
+  }, [waitingForAnswer, isVisible]);
 
   // Melis: the camera keeps going for the other person on the AI screen and when the
   // window is minimised (it used to pause there). Only "Kamera kapat" turns it off.
